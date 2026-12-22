@@ -3,6 +3,7 @@ import {
   "Kaida-Amethyst/MoonLLVM/int8",
   "Kaida-Amethyst/MoonLLVM/uint8",
   "Kaida-Amethyst/either",
+  "moonbitlang/core/deque",
 }
 
 warnings = "-15-29"
