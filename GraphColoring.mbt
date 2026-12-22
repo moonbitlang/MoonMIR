@@ -177,6 +177,25 @@ pub fn Function::build_interference_graph(self : Function) -> InterferenceGraph 
         graph.add_edge(op1, op2)
       }
     }
+    // A definition interferes with every value live after the instruction
+    // (except itself): the new value is live from the definition onward
+    // and must not share a physical register with anything that outlives
+    // it. The live_in pairs above cannot cover this pair when the other
+    // value only becomes live in a successor block (e.g. after a branch),
+    // so missing these edges can let two simultaneously live values be
+    // assigned the same register and the later definition silently
+    // clobber the earlier one.
+    for def in inst.defs {
+      if !(def is (IRegister(_) | FRegister(_))) {
+        continue
+      }
+      for live in inst.live_out {
+        if live == def || !(live is (IRegister(_) | FRegister(_))) {
+          continue
+        }
+        graph.add_edge(def, live)
+      }
+    }
   }
   graph
 }
