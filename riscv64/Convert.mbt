@@ -1,7 +1,8 @@
 ///|
+#derive(Show)
 pub suberror MIRToRiscvError {
   MIRToRiscvError(String)
-} derive(Show)
+}
 
 ///|
 #callsite(autofill(loc))
