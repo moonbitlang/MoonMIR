@@ -1,7 +1,8 @@
 ///|
+#derive(Show)
 pub suberror MIRToAArch64Error {
   MIRToAArch64Error(String)
-} derive(Show)
+}
 
 ///|
 #callsite(autofill(loc))
@@ -2841,10 +2842,13 @@ fn loadaddr_mir_to_aarch64(
         false => "_\{label}"
       }
       // Use adrp + add for loading addresses, which works for any address in the address space
-      // adr instruction has a limited range of ±1MB from PC, which may not be sufficient for global variables
+      // adr instruction has a limited range of ±1MB from PC, which may not be sufficient for global variables.
+      // Linux ELF syntax: `adrp rd, label` / `add rd, rd, #:lo12:label`.
+      // (The `@PAGE`/`@PAGEOFF` forms are Mach-O only and the GNU assembler
+      // rejects them for ELF targets.)
       [
-        Adrp(dst, "\{label_with_prefix}@PAGE"),
-        AddLo12(dst, dst, "\{label_with_prefix}@PAGEOFF"),
+        Adrp(dst, label_with_prefix),
+        AddLo12(dst, dst, "#:lo12:\{label_with_prefix}"),
       ]
     }
     _ =>
