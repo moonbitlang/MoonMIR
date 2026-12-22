@@ -33,6 +33,96 @@ test "missing preferred colors fall back to an available register" {
 }
 
 ///|
+
+///|
+/// Regression test for missing def x live_out interference edges.
+///
+/// The definition of `v3` is the last instruction of `mid`. Its
+/// `live_out` is `{v1, v2, v3}` (the union of the successors' `live_in`),
+/// but no instruction's `live_in` contains both `v3` and `v1`: `mid`'s
+/// own instructions see `v1`/`v2` before `v3` is defined, `then` uses
+/// `v1`/`v2` only, and `else` uses `v3`/`v2` only. Pairwise `live_in`
+/// edges therefore never connect `v3` to `v1`, even though the two are
+/// simultaneously live from the definition of `v3` until `mid` exits.
+/// Without def x live_out edges, coloring can assign `v3` the same
+/// register as `v1` and silently clobber it.
+///
+/// Note the leading `v0 = add v1, v2` in `mid`: without a register use
+/// the block takes the `use_any_register` shortcut in `live_analysis`
+/// and instruction-level `live_in`/`live_out` are never computed.
+test "def interferes with live_out values absent from live_in" {
+  let mod = Module::new(ArchConfig::debug())
+  let func = mod.add_function("def_liveout", [], false)
+  let entry = func.append_basic_block("entry")
+  let mid = func.append_basic_block("mid")
+  let then_bb = func.append_basic_block("then")
+  let else_bb = func.append_basic_block("else")
+  entry.succs.push(mid)
+  mid.preds.push(entry)
+  mid.succs.push(then_bb)
+  mid.succs.push(else_bb)
+  then_bb.preds.push(mid)
+  else_bb.preds.push(mid)
+  func.terminal_blocks.push(then_bb)
+  func.terminal_blocks.push(else_bb)
+
+  let v0 = func.new_virtual_reg()
+  let v1 = func.new_virtual_reg()
+  let v2 = func.new_virtual_reg()
+  let v3 = func.new_virtual_reg()
+  let v4 = func.new_virtual_reg()
+  let v5 = func.new_virtual_reg()
+  fn ireg(r : IRegister) -> Operand {
+    Operand::IRegister(r)
+  }
+  entry.push(Instruction::new(IMove(32), [ireg(v1)], [Operand::Imm(1L)], entry))
+  entry.push(Instruction::new(IMove(32), [ireg(v2)], [Operand::Imm(2L)], entry))
+  entry.push(
+    Instruction::new(Branch(Jmp, 64), [], [Operand::Label("mid")], entry),
+  )
+  mid.push(
+    Instruction::new(IBinary(Add, 32), [ireg(v0)], [ireg(v1), ireg(v2)], mid),
+  )
+  mid.push(Instruction::new(IMove(32), [ireg(v3)], [Operand::Imm(3L)], mid))
+  then_bb.push(
+    Instruction::new(
+      IBinary(Add, 32),
+      [ireg(v4)],
+      [ireg(v1), ireg(v2)],
+      then_bb,
+    ),
+  )
+  then_bb.push(Instruction::new(Ret, [], [], then_bb))
+  else_bb.push(
+    Instruction::new(
+      IBinary(Add, 32),
+      [ireg(v5)],
+      [ireg(v3), ireg(v2)],
+      else_bb,
+    ),
+  )
+  else_bb.push(Instruction::new(Ret, [], [], else_bb))
+
+  func.live_analysis()
+  let graph = func.build_interference_graph()
+
+  // The missing def x live_out edge: without the fix, `v3` only
+  // interferes with `v2` (via the `else` block's live_in).
+  assert_true(graph.edges[ireg(v3)].contains(ireg(v1)))
+  assert_true(graph.edges[ireg(v3)].contains(ireg(v2)))
+
+  // With two available physical registers, the def x live_out edge must
+  // keep `v3` on a different register than `v1`; without it, `v1` and
+  // `v3` are non-adjacent and always receive the same first color.
+  graph.available_int_colors.clear()
+  graph.available_int_colors.add(IRegister(AReg(0)))
+  graph.available_int_colors.add(IRegister(AReg(1)))
+  let (colors, _) = graph.coloring(Map([]))
+  assert_true(colors[ireg(v3)] != colors[ireg(v1)])
+  assert_true(colors[ireg(v3)] != colors[ireg(v2)])
+}
+
+///|
 test "interfering physical registers force distinct spill slots" {
   let graph = InterferenceGraph::new(ArchConfig::debug(), 0)
   let int_node = IRegister(VReg(0))
