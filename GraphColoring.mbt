@@ -94,7 +94,7 @@ pub fn InterferenceGraph::add_edge(
   node1 : Operand,
   node2 : Operand,
 ) -> Unit {
-  self..add_node(node1)..add_node(node2)
+  ignore(self..add_node(node1)..add_node(node2))
   if node1 == node2 {
     return
   }

@@ -2125,7 +2125,7 @@ pub fn translate_llvm_gep_inst(
         src1=ptr_reg,
         src2=scaled_idx,
       )
-      minsts..push(inst1)..push(inst2)
+      ignore(minsts..push(inst1)..push(inst2))
     }
     _ =>
       raise IRTranslateError(
