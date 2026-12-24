@@ -123,6 +123,24 @@ test "def interferes with live_out values absent from live_in" {
 }
 
 ///|
+test "previous-round spill slots are never reused as free colors" {
+  // After a rewrite, earlier spills remain as fixed
+  // `Mem(FramePtrPrim, offset)` operands that may still be live.
+  // Seeding those slots as available colors lets a later-round
+  // temporary take the same slot and clobber the live value.
+  // Spills must always start at `spilled_count`, never at 0.
+  let graph = InterferenceGraph::new(ArchConfig::debug(), 1)
+  let int_node = IRegister(VReg(0))
+  let other = IRegister(VReg(1))
+  graph.available_int_colors.clear()
+  graph.add_edge(int_node, other)
+  let (colors, spills) = graph.coloring(Map([]))
+  assert_true(colors[int_node] == Mem(FramePtrPrim, 8L))
+  assert_true(colors[other] == Mem(FramePtrPrim, 16L))
+  assert_eq(spills, 3)
+}
+
+///|
 test "interfering physical registers force distinct spill slots" {
   let graph = InterferenceGraph::new(ArchConfig::debug(), 0)
   let int_node = IRegister(VReg(0))

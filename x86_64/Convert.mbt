@@ -369,7 +369,15 @@ pub fn mir_inst_to_x86(
     }
   }
   if is_entry && is_set_fp(inst) {
-    return [Movq(Rbp, Rsp)]
+    // `fp = sp + total`: the frame pointer is the top of the
+    // frame, not `sp` itself. (Setting `rbp = rsp` corrupts every
+    // `Mem(FramePtr, ...)` access that `adjust_mem_operands`
+    // leaves fp-relative, e.g. in the prologue/epilogue slots.)
+    let total = match inst.uses.get(1) {
+      Some(Imm(i)) => i
+      _ => raise MIRToX86Error("Error: Malformed set-fp instruction: \{inst}")
+    }
+    return [Movq(Rbp, Rsp), AddqImm(Rbp, total)]
   }
   if is_frame_dealloc(inst) {
     // Epilogue: release the whole frame. The saved frame
@@ -526,12 +534,49 @@ fn fits32(i : Int64) -> Bool {
 }
 
 ///|
+/// Materialize `lhs` into `dst` for a two-operand instruction.
+/// When `dst != lhs` the move must not clobber `rhs` before the
+/// operation reads it: if `dst == rhs`, park `rhs` in the
+/// reserved `r11` scratch first (the caller must then use the
+/// returned register as the effective rhs). Returns the moves
+/// and the register holding the rhs afterwards.
+fn move_lhs_to_dst(
+  dst : Reg,
+  lhs : Reg,
+  rhs : Reg?,
+  bits : Int32,
+) -> (Array[X86Asm], Reg?) {
+  if dst == lhs {
+    ([], rhs)
+  } else if rhs is Some(r) && dst == r {
+    (
+      [
+        if bits == 32 {
+          Movl(R11, r)
+        } else {
+          Movq(R11, r)
+        },
+        if bits == 32 {
+          Movl(dst, lhs)
+        } else {
+          Movq(dst, lhs)
+        },
+      ],
+      Some(R11),
+    )
+  } else {
+    ([if bits == 32 { Movl(dst, lhs) } else { Movq(dst, lhs) }], rhs)
+  }
+}
+
+///|
 fn ibinary_add(
   inst : @MoonMIR.Instruction,
   bits : Int32,
 ) -> Array[X86Asm] raise MIRToX86Error {
   let (dst, lhs, rhs, imm) = ibinary_operands(inst)
-  let tail : Array[X86Asm] = match (rhs, imm) {
+  let (mv, eff_rhs) = move_lhs_to_dst(dst, lhs, rhs, bits)
+  let tail : Array[X86Asm] = match (eff_rhs, imm) {
     (Some(r), None) => [if bits == 32 { Addl(dst, r) } else { Addq(dst, r) }]
     (None, Some(i)) =>
       if bits == 32 {
@@ -547,15 +592,10 @@ fn ibinary_add(
       }
     _ => raise MIRToX86Error("Error: Unsupported MoonMIR instruction: \{inst}")
   }
-  if dst == lhs {
-    tail
-  } else {
-    let out = [if bits == 32 { Movl(dst, lhs) } else { Movq(dst, lhs) }]
-    for t in tail {
-      out.push(t)
-    }
-    out
+  for t in tail {
+    mv.push(t)
   }
+  mv
 }
 
 ///|
@@ -564,7 +604,8 @@ fn ibinary_sub(
   bits : Int32,
 ) -> Array[X86Asm] raise MIRToX86Error {
   let (dst, lhs, rhs, imm) = ibinary_operands(inst)
-  let tail : Array[X86Asm] = match (rhs, imm) {
+  let (mv, eff_rhs) = move_lhs_to_dst(dst, lhs, rhs, bits)
+  let tail : Array[X86Asm] = match (eff_rhs, imm) {
     (Some(r), None) => [if bits == 32 { Subl(dst, r) } else { Subq(dst, r) }]
     (None, Some(i)) =>
       if bits == 32 {
@@ -580,15 +621,10 @@ fn ibinary_sub(
       }
     _ => raise MIRToX86Error("Error: Unsupported MoonMIR instruction: \{inst}")
   }
-  if dst == lhs {
-    tail
-  } else {
-    let out = [if bits == 32 { Movl(dst, lhs) } else { Movq(dst, lhs) }]
-    for t in tail {
-      out.push(t)
-    }
-    out
+  for t in tail {
+    mv.push(t)
   }
+  mv
 }
 
 ///|
@@ -597,7 +633,8 @@ fn ibinary_mul(
   bits : Int32,
 ) -> Array[X86Asm] raise MIRToX86Error {
   let (dst, lhs, rhs, imm) = ibinary_operands(inst)
-  let tail : Array[X86Asm] = match (rhs, imm) {
+  let (mv, eff_rhs) = move_lhs_to_dst(dst, lhs, rhs, bits)
+  let tail : Array[X86Asm] = match (eff_rhs, imm) {
     (Some(r), None) => [if bits == 32 { Imull(dst, r) } else { Imulq(dst, r) }]
     (None, Some(i)) =>
       if bits == 32 {
@@ -613,15 +650,10 @@ fn ibinary_mul(
       }
     _ => raise MIRToX86Error("Error: Unsupported MoonMIR instruction: \{inst}")
   }
-  if dst == lhs {
-    tail
-  } else {
-    let out = [if bits == 32 { Movl(dst, lhs) } else { Movq(dst, lhs) }]
-    for t in tail {
-      out.push(t)
-    }
-    out
+  for t in tail {
+    mv.push(t)
   }
+  mv
 }
 
 ///|
@@ -647,15 +679,20 @@ fn ibinary_div(
     _ => raise MIRToX86Error("Error: Unsupported MoonMIR instruction: \{inst}")
   }
   let seq = divisor
-  // `idiv` destroys rax and rdx, so a divisor living in one of
-  // them must be preserved in r10 first. The quotient move
-  // into dst is last, so it can clobber any source register.
+  // `idiv` destroys rax and rdx. A divisor living in one of
+  // them is parked in r10 first, then both registers are
+  // pushed so any live value in them survives the division;
+  // they are popped back in reverse order afterwards, except
+  // that a destination register keeps the result and discards
+  // its saved value into the (now dead) divisor park.
   let div_operand = if div_reg == Rax || div_reg == Rdx {
     seq.push(if bits == 32 { Movl(R10, div_reg) } else { Movq(R10, div_reg) })
     R10
   } else {
     div_reg
   }
+  seq.push(Push(Rdx))
+  seq.push(Push(Rax))
   if lhs != Rax {
     seq.push(if bits == 32 { Movl(Rax, lhs) } else { Movq(Rax, lhs) })
   }
@@ -664,6 +701,8 @@ fn ibinary_div(
   if dst != Rax {
     seq.push(if bits == 32 { Movl(dst, Rax) } else { Movq(dst, Rax) })
   }
+  seq.push(Pop(if dst == Rax { R10 } else { Rax }))
+  seq.push(Pop(if dst == Rdx { R10 } else { Rdx }))
   seq
 }
 
@@ -682,14 +721,18 @@ fn ibinary_rem(
     _ => raise MIRToX86Error("Error: Unsupported MoonMIR instruction: \{inst}")
   }
   let seq = divisor
-  // Same divisor-preservation rule as division: `idiv`
-  // destroys rax and rdx.
+  // Same preservation rule as division: `idiv` destroys rax
+  // and rdx, so both are pushed before it and popped back
+  // afterwards, except that a destination register keeps the
+  // result and discards its saved value into the divisor park.
   let div_operand = if div_reg == Rax || div_reg == Rdx {
     seq.push(if bits == 32 { Movl(R10, div_reg) } else { Movq(R10, div_reg) })
     R10
   } else {
     div_reg
   }
+  seq.push(Push(Rdx))
+  seq.push(Push(Rax))
   if lhs != Rax {
     seq.push(if bits == 32 { Movl(Rax, lhs) } else { Movq(Rax, lhs) })
   }
@@ -698,6 +741,8 @@ fn ibinary_rem(
   if dst != Rdx {
     seq.push(if bits == 32 { Movl(dst, Rdx) } else { Movq(dst, Rdx) })
   }
+  seq.push(Pop(if dst == Rax { R10 } else { Rax }))
+  seq.push(Pop(if dst == Rdx { R10 } else { Rdx }))
   seq
 }
 
@@ -708,12 +753,8 @@ fn ibinary_bitwise(
   bits : Int32,
 ) -> Array[X86Asm] raise MIRToX86Error {
   let (dst, lhs, rhs, imm) = ibinary_operands(inst)
-  let mv = if dst == lhs {
-    []
-  } else {
-    [if bits == 32 { Movl(dst, lhs) } else { Movq(dst, lhs) }]
-  }
-  let op_inst = match (op, bits, rhs, imm) {
+  let (mv, eff_rhs) = move_lhs_to_dst(dst, lhs, rhs, bits)
+  let op_inst = match (op, bits, eff_rhs, imm) {
     (And, 32, Some(r), None) => Andl(dst, r)
     (And, _, Some(r), None) => Andq(dst, r)
     (Or, 32, Some(r), None) => Orl(dst, r)
@@ -756,11 +797,7 @@ fn ibinary_shift(
   bits : Int32,
 ) -> Array[X86Asm] raise MIRToX86Error {
   let (dst, lhs, rhs, imm) = ibinary_operands(inst)
-  let mv = if dst == lhs {
-    []
-  } else {
-    [if bits == 32 { Movl(dst, lhs) } else { Movq(dst, lhs) }]
-  }
+  let (mv, eff_rhs) = move_lhs_to_dst(dst, lhs, rhs, bits)
   let shift_inst = match (op, bits) {
     (Shl, 32) => Shll(dst)
     (Shl, _) => Shlq(dst)
@@ -779,7 +816,7 @@ fn ibinary_shift(
     (AShr, _) => SarqImm(dst, imm.unwrap_or(0L))
     _ => raise MIRToX86Error("Error: Unsupported shift op \{op}")
   }
-  match (rhs, imm) {
+  match (eff_rhs, imm) {
     (None, Some(_)) => {
       mv.push(shift_imm_inst)
       mv
@@ -787,8 +824,11 @@ fn ibinary_shift(
     (Some(count), None) => {
       // The count must live in %cl. If the value register is
       // rcx itself, park it in r11 while rcx is loaded; the
-      // destination is then refreshed from r11.
-      if count != Rcx && lhs == Rcx {
+      // destination is then refreshed from r11. When the count
+      // itself was parked in r11 by move_lhs_to_dst (dst was
+      // the count's register), a plain load from r11 is all
+      // that is needed: dst already holds the value.
+      if count != Rcx && count != R11 && lhs == Rcx {
         mv.push(if bits == 32 { Movl(R11, lhs) } else { Movq(R11, lhs) })
         mv.push(Movq(Rcx, count))
         mv.push(if bits == 32 { Movl(dst, R11) } else { Movq(dst, R11) })
@@ -1072,6 +1112,25 @@ fn fbinary(
           (FDiv, _) => [Divsd(dst, b)]
           _ => raise MIRToX86Error("Error: Unsupported float binary op \{op}")
         }
+      } else if dst == b {
+        // Copying `a` into `dst` would clobber the right
+        // operand, so park it in the reserved keeped float
+        // temporary (Xmm11) first.
+        let scratch = FReg::from_mir_freg(@MoonMIR.FRegister::FTReg(3))
+        let mv = if bits == 32 { Movss(scratch, b) } else { Movsd(scratch, b) }
+        let cp = if bits == 32 { Movss(dst, a) } else { Movsd(dst, a) }
+        let op_inst = match (op, bits) {
+          (FAdd, 32) => Addss(dst, scratch)
+          (FAdd, _) => Addsd(dst, scratch)
+          (FSub, 32) => Subss(dst, scratch)
+          (FSub, _) => Subsd(dst, scratch)
+          (FMul, 32) => Mulss(dst, scratch)
+          (FMul, _) => Mulsd(dst, scratch)
+          (FDiv, 32) => Divss(dst, scratch)
+          (FDiv, _) => Divsd(dst, scratch)
+          _ => raise MIRToX86Error("Error: Unsupported float binary op \{op}")
+        }
+        [mv, cp, op_inst]
       } else {
         // SSE arithmetic is two-operand: copy the left operand
         // into the destination first.
@@ -1103,17 +1162,33 @@ fn funary_fneg(
     { defs: [FRegister(d)], uses: [FRegister(r)], .. } => {
       let dst = FReg::from_mir_freg(d)
       let src = FReg::from_mir_freg(r)
-      if bits == 32 {
-        if dst == src {
-          [Negss(dst)]
-        } else {
-          [Movss(dst, src), Negss(dst)]
-        }
-      } else if dst == src {
-        [Negsd(dst)]
+      // `negss`/`negsd` require a memory source in GAS, so flip
+      // the sign bit instead: materialize the 0x8000... mask in
+      // r11, move it into a scratch xmm (the low 32/64 bits of
+      // r11 are all that matter for the lane), and xor it into
+      // the destination.
+      let mask : Int64 = if bits == 32 {
+        0x80000000L
       } else {
-        [Movsd(dst, src), Negsd(dst)]
+        0x8000000000000000L
       }
+      // FTReg(3) is the reserved keeped float temp (top of the
+      // temp pool), not a colorable register.
+      let mask_reg = FReg::from_mir_freg(@MoonMIR.FRegister::FTReg(3))
+      let seq : Array[X86Asm] = []
+      if dst != src {
+        seq.push(if bits == 32 { Movss(dst, src) } else { Movsd(dst, src) })
+      }
+      seq.push(MovqImm(R11, mask))
+      seq.push(MovqGprFreg(R11, mask_reg))
+      seq.push(
+        if bits == 32 {
+          Xorps(dst, mask_reg)
+        } else {
+          Xorpd(dst, mask_reg)
+        },
+      )
+      seq
     }
     _ => raise MIRToX86Error("Error: Unsupported MoonMIR instruction: \{inst}")
   }
@@ -1137,13 +1212,18 @@ fn fcmp(
       let a = FReg::from_mir_freg(r1)
       let b = FReg::from_mir_freg(r2)
       let cmp = if bits == 32 { Ucomiss(a, b) } else { Ucomisd(a, b) }
+      // `ucomiss`/`ucomisd` set CF/ZF/PF like an unsigned
+      // compare (CF=1 iff a < b, ZF=1 iff a == b, PF=1 iff
+      // unordered), not the SF/OF the signed setcc forms test,
+      // so the ordering predicates must use the unsigned
+      // setcc variants.
       let setcc : X86Asm = match op {
         Feq => Sete(dst)
         Fne => Setne(dst)
-        Fgt => Setg(dst)
-        Fge => Setge(dst)
-        Flt => Setl(dst)
-        Fle => Setle(dst)
+        Fgt => Seta(dst)
+        Fge => Setae(dst)
+        Flt => Setb(dst)
+        Fle => Setbe(dst)
         _ => raise MIRToX86Error("Error: Unsupported float compare \{op}")
       }
       [cmp, MovlImm(dst, 0L), setcc]
@@ -1208,10 +1288,16 @@ fn fmove(
       }
     }
     { defs: [FRegister(d)], uses: [FImm(f)], .. } => {
-      // Move the bit pattern of the double through a scratch
-      // general-purpose register into the xmm register.
+      // Move the bit pattern through a scratch general-purpose
+      // register into the xmm register. A 32-bit float needs the
+      // Float (not Double) representation: only the low 32 bits
+      // are observable through later `movss` operations.
       let dst = FReg::from_mir_freg(d)
-      let bits64 = f.reinterpret_as_int64()
+      let bits64 = if bits == 32 {
+        Float::from_double(f).reinterpret_as_int().to_int64()
+      } else {
+        f.reinterpret_as_int64()
+      }
       [MovqImm(R11, bits64), MovqGprFreg(R11, dst)]
     }
     _ => raise MIRToX86Error("Error: Unsupported MoonMIR instruction: \{inst}")
@@ -1325,14 +1411,18 @@ fn cast(
       let dst_reg = Reg::from_mir_reg(dst)
       let src_reg = Reg::from_mir_reg(src)
       match (from, to) {
+        // Sign-extend the low `from` bits: shift left to push the
+        // sign bit to the top, then arithmetic-shift right. (The
+        // reverse order keeps only the sign bit and zeroes the
+        // value.)
         (8, 32) =>
-          [Movl(dst_reg, src_reg), SarlImm(dst_reg, 24), ShllImm(dst_reg, 24)]
+          [Movl(dst_reg, src_reg), ShllImm(dst_reg, 24), SarlImm(dst_reg, 24)]
         (8, 64) =>
-          [Movq(dst_reg, src_reg), SarqImm(dst_reg, 56), ShlqImm(dst_reg, 56)]
+          [Movq(dst_reg, src_reg), ShlqImm(dst_reg, 56), SarqImm(dst_reg, 56)]
         (16, 32) =>
-          [Movl(dst_reg, src_reg), SarlImm(dst_reg, 16), ShllImm(dst_reg, 16)]
+          [Movl(dst_reg, src_reg), ShllImm(dst_reg, 16), SarlImm(dst_reg, 16)]
         (16, 64) =>
-          [Movq(dst_reg, src_reg), SarqImm(dst_reg, 48), ShlqImm(dst_reg, 48)]
+          [Movq(dst_reg, src_reg), ShlqImm(dst_reg, 48), SarqImm(dst_reg, 48)]
         (32, 64) =>
           // Sign-extend the low 32 bits of src into dst.
           if dst_reg == src_reg {

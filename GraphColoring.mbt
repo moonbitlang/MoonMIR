@@ -42,10 +42,14 @@ pub fn InterferenceGraph::new(
   for i in 0..<num_saved_fregs {
     available_fp_colors.add(FRegister(FSReg(i)))
   }
-  for i in 0..<spilled_count {
-    available_int_colors.add(Mem(FramePtrPrim, i.to_int64() * 8))
-    available_fp_colors.add(Mem(FramePtrPrim, i.to_int64() * 8))
-  }
+  // Previous-round spill slots are deliberately NOT seeded as
+  // available colors: after a rewrite, earlier spills survive as
+  // fixed `Mem(FramePtrPrim, offset)` operands whose contents may
+  // still be live (e.g. a struct pointer spilled in round 1 and
+  // loaded again in a later block). Handing the same slot to a
+  // fresh temporary in a later round lets that temporary's store
+  // clobber the still-live value. The spill branch below instead
+  // always allocates a fresh slot starting at `spilled_count`.
   InterferenceGraph::{
     nodes: Set::new(),
     edges: Map::new(),

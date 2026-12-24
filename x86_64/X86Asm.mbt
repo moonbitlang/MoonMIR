@@ -327,6 +327,10 @@ pub(all) enum X86Asm {
   Divsd(FReg, FReg)
   Negss(FReg)
   Negsd(FReg)
+  // XOR a floating-point register with a mask register (xorps /
+  // xorpd): flipping the sign bit of the low lane.
+  Xorps(FReg, FReg)
+  Xorpd(FReg, FReg)
   // Float compare -> flags for a subsequent setcc.
   Ucomiss(FReg, FReg)
   Ucomisd(FReg, FReg)
@@ -368,11 +372,17 @@ pub impl Show for X86Asm with fn output(self, logger) {
     MovMemq(mem, src) => "movq \{src}, \{mem}"
     MovMemb(mem, src) => "movb " + src.show8() + ", " + mem.to_string()
     MovMemw(mem, src) => "movw " + src.show16() + ", " + mem.to_string()
-    Movsbq(dst, mem) => "movsbl \{mem}, \{dst}"
-    Movswq(dst, mem) => "movswl \{mem}, \{dst}"
+    // Sign-extending loads name the 32-bit register: the
+    // instruction writes the full 64-bit register (zero/sign
+    // extension), but the assembler requires the `l` spelling.
+    Movsbq(dst, mem) => "movsbl " + mem.to_string() + ", " + dst.show32()
+    Movswq(dst, mem) => "movswl " + mem.to_string() + ", " + dst.show32()
+    // `movslq` (dword source) takes the 64-bit destination.
     Movslq(dst, mem) => "movslq \{mem}, \{dst}"
     Lea(dst, label) => "leaq \{label}(%rip), \{dst}"
-    Cltq(r) => "cltq \{r}"
+    // Sign-extend the low 32 bits into the 64-bit register:
+    // `movslq %esi, %rsi` (GAS has no `cltq` mnemonic).
+    Cltq(r) => "movslq " + r.show32() + ", " + r.to_string()
     Addl(dst, src) => "addl " + src.show32() + ", " + dst.show32()
     Addq(dst, src) => "addq \{src}, \{dst}"
     Subl(dst, src) => "subl " + src.show32() + ", " + dst.show32()
@@ -421,16 +431,20 @@ pub impl Show for X86Asm with fn output(self, logger) {
     CmpsqImm(a, imm) => "cmpq $" + imm.to_string() + ", " + a.to_string()
     CmpslMem(a, mem) => "cmpl " + mem.to_string() + ", " + a.show32()
     CmpsqMem(a, mem) => "cmpq \{mem}, \{a}"
-    Sete(r) => "sete \{r}"
-    Setne(r) => "setne \{r}"
-    Setg(r) => "setg \{r}"
-    Setge(r) => "setge \{r}"
-    Setl(r) => "setl \{r}"
-    Setle(r) => "setle \{r}"
-    Seta(r) => "seta \{r}"
-    Setae(r) => "setae \{r}"
-    Setb(r) => "setb \{r}"
-    Setbe(r) => "setbe \{r}"
+    // `setcc` writes only the low byte and requires the byte
+    // register spelling (`%dil`, `%r9b`, ...); both icmp and fcmp
+    // zero the destination with a 32-bit move first so the byte
+    // write produces a clean 0/1.
+    Sete(r) => "sete " + r.show8()
+    Setne(r) => "setne " + r.show8()
+    Setg(r) => "setg " + r.show8()
+    Setge(r) => "setge " + r.show8()
+    Setl(r) => "setl " + r.show8()
+    Setle(r) => "setle " + r.show8()
+    Seta(r) => "seta " + r.show8()
+    Setae(r) => "setae " + r.show8()
+    Setb(r) => "setb " + r.show8()
+    Setbe(r) => "setbe " + r.show8()
     Je(label) => "je \{label}"
     Jne(label) => "jne \{label}"
     Jg(label) => "jg \{label}"
@@ -463,6 +477,8 @@ pub impl Show for X86Asm with fn output(self, logger) {
     Divsd(dst, src) => "divsd \{src}, \{dst}"
     Negss(r) => "negss \{r}"
     Negsd(r) => "negsd \{r}"
+    Xorps(dst, src) => "xorps \{src}, \{dst}"
+    Xorpd(dst, src) => "xorpd \{src}, \{dst}"
     Ucomiss(a, b) => "ucomiss \{b}, \{a}"
     Ucomisd(a, b) => "ucomisd \{b}, \{a}"
     MovqGprFreg(src, dst) => "movq \{src}, \{dst}"
@@ -470,7 +486,9 @@ pub impl Show for X86Asm with fn output(self, logger) {
     Asciz(s) => ".asciz \"\{s}\""
     Byte(b) => ".byte \{b}"
     Half(h) => ".half \{h}"
-    Word(w) => ".word \{w}"
+    // GAS `.word` is 16-bit on x86-64; `Word` carries 32-bit
+    // data (Int32 constants, layout table entries).
+    Word(w) => ".long \{w}"
     Quad(q) => ".quad \{q}"
     Zero(n) => ".zero \{n}"
     _ => ""
