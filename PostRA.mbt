@@ -214,15 +214,22 @@ fn Function::prologue_epilogue_insertion(self : Function) -> Unit {
     }
   }
   // Step 5. Calculate total stack size, insert sp, fp modification instructions
-  if self.var_stack_size == 0 && self.reg_stack_size == 0 {
+  if self.var_stack_size == 0 &&
+    self.reg_stack_size == 0 &&
+    self.spilled_count == 0 {
     return
   }
 
   // need space for fp
   let fp_offset = -self.extend_reg_stack(8L, 8L)
-  let total_stack_size = self.var_stack_size + self.reg_stack_size
-  // Ensure total stack size is 16-byte aligned for AArch64
-  let total_stack_size = (total_stack_size + 16 - 1) / 16 * 16 // align to 16 bytes
+  // Spill slots occupy `sp + var_stack_size .. sp + var_stack_size +
+  // spilled_count * 8`; FramePtr must sit above them so the
+  // reg_stack slots (FramePtr - offset) never alias a spill slot.
+  let total_stack_size = self.aligned_frame_size(
+    self.var_stack_size +
+    self.spilled_count.to_int64() * 8 +
+    self.reg_stack_size,
+  )
   let builder = IRBuilder::new(self, entry_bb)
   let alloc_stack_inst = try! builder.build_ibinary_imm(
     Add,
@@ -276,11 +283,31 @@ priv struct InstToFix {
 }
 
 ///|
+/// Align the frame allocation for the target ABI. System V
+/// AMD64 requires `rsp % 16 == 8` on callee entry (i.e.
+/// `rsp % 16 == 0` just before the `call`); the return address
+/// pushed by the caller puts entry `rsp` at `8 mod 16`, so an
+/// even multiple of 16 leaves every call misaligned and faults
+/// on aligned SSE in callees. x86_64 frames therefore use a
+/// multiple of 16 plus 8. RISC-V and AArch64 only need an even
+/// multiple of 16, as before.
+fn Function::aligned_frame_size(self : Function, total : Int64) -> Int64 {
+  let aligned = (total + 16 - 1) / 16 * 16
+  if self.mod.arch_config.arch_name == "x86_64" {
+    aligned + 8L
+  } else {
+    aligned
+  }
+}
+
+///|
 pub fn Function::adjust_mem_operands(self : Function) -> Unit {
   let { var_stack_size, reg_stack_size, .. } = self
-  let total_stack_size = var_stack_size + reg_stack_size
-  // Ensure total stack size is 16-byte aligned (same as in prologue_epilogue_insertion)
-  let total_stack_size = (total_stack_size + 16 - 1) / 16 * 16
+  // Same alignment as in prologue_epilogue_insertion (including the
+  // spill-slot region between the var stack and the reg stack).
+  let total_stack_size = self.aligned_frame_size(
+    var_stack_size + self.spilled_count.to_int64() * 8 + reg_stack_size,
+  )
 
   // First pass: collect instructions that need to be modified
   let insts_to_fix : Array[InstToFix] = Array::new()

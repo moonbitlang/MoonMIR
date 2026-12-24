@@ -466,10 +466,11 @@ fn Function::visit_llvm_inst(
     }
     _ => {
       // Skip instructions whose results are never used (dead code)
-      if llvm_inst.user_empty() && !(llvm_inst.asValueEnum() is CallInst(_)) {
+      if @IR.Value::user_empty(llvm_inst) &&
+        !(@IR.Value::asValueEnum(llvm_inst) is CallInst(_)) {
         return
       }
-      let llvm_ty = llvm_inst.getType()
+      let llvm_ty = @IR.Value::getType(llvm_inst)
       match llvm_ty.asTypeEnum() {
         Int1Type(_)
         | Int8Type(_)
@@ -1124,7 +1125,8 @@ pub fn translate_llvm_icmp_inst(
   // If the ICmpInst is only used by a BranchInst,
   // we do not generate a separate instruction for it.
   let inst_users = llvm_inst.getUsers().unwrap()
-  if inst_users.length() == 1 && inst_users[0].asValueEnum() is BranchInst(_) {
+  if inst_users.length() == 1 &&
+    @IR.Value::asValueEnum(inst_users[0]) is BranchInst(_) {
     return []
   }
   let { predicate, lhs, rhs, .. } = llvm_inst
@@ -1393,7 +1395,7 @@ pub fn translate_llvm_conditional_branch(
   //
   let cmp_users = cond.getUsers().unwrap()
   let cmp_only_used_in_branch = cmp_users.length() == 1 &&
-    cmp_users[0].asValueEnum() is BranchInst(_)
+    @IR.Value::asValueEnum(cmp_users[0]) is BranchInst(_)
 
   // If the comparison instruction is not only used in this branch,
   // generate Bne directly.
@@ -2123,7 +2125,7 @@ pub fn translate_llvm_gep_inst(
         src1=ptr_reg,
         src2=scaled_idx,
       )
-      minsts..push(inst1)..push(inst2)
+      ignore(minsts..push(inst1)..push(inst2))
     }
     _ =>
       raise IRTranslateError(

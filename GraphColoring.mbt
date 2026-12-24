@@ -42,10 +42,14 @@ pub fn InterferenceGraph::new(
   for i in 0..<num_saved_fregs {
     available_fp_colors.add(FRegister(FSReg(i)))
   }
-  for i in 0..<spilled_count {
-    available_int_colors.add(Mem(FramePtrPrim, i.to_int64() * 8))
-    available_fp_colors.add(Mem(FramePtrPrim, i.to_int64() * 8))
-  }
+  // Previous-round spill slots are deliberately NOT seeded as
+  // available colors: after a rewrite, earlier spills survive as
+  // fixed `Mem(FramePtrPrim, offset)` operands whose contents may
+  // still be live (e.g. a struct pointer spilled in round 1 and
+  // loaded again in a later block). Handing the same slot to a
+  // fresh temporary in a later round lets that temporary's store
+  // clobber the still-live value. The spill branch below instead
+  // always allocates a fresh slot starting at `spilled_count`.
   InterferenceGraph::{
     nodes: Set::new(),
     edges: Map::new(),
@@ -94,7 +98,7 @@ pub fn InterferenceGraph::add_edge(
   node1 : Operand,
   node2 : Operand,
 ) -> Unit {
-  self..add_node(node1)..add_node(node2)
+  ignore(self..add_node(node1)..add_node(node2))
   if node1 == node2 {
     return
   }
@@ -175,6 +179,25 @@ pub fn Function::build_interference_graph(self : Function) -> InterferenceGraph 
     for op1 in inst.live_in {
       for op2 in inst.live_in {
         graph.add_edge(op1, op2)
+      }
+    }
+    // A definition interferes with every value live after the instruction
+    // (except itself): the new value is live from the definition onward
+    // and must not share a physical register with anything that outlives
+    // it. The live_in pairs above cannot cover this pair when the other
+    // value only becomes live in a successor block (e.g. after a branch),
+    // so missing these edges can let two simultaneously live values be
+    // assigned the same register and the later definition silently
+    // clobber the earlier one.
+    for def in inst.defs {
+      if !(def is (IRegister(_) | FRegister(_))) {
+        continue
+      }
+      for live in inst.live_out {
+        if live == def || !(live is (IRegister(_) | FRegister(_))) {
+          continue
+        }
+        graph.add_edge(def, live)
       }
     }
   }

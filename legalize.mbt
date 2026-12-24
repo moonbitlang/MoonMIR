@@ -41,13 +41,107 @@ pub fn Instruction::legalize(
     FMove(_) => self.legalize_fmove(builder)
     FMoveI(_) => self.legalize_fmovei(builder)
     IMoveF(_) => self.legalize_imovef(builder)
-    Call => [self]
+    Call => self.legalize_call(builder)
     Ret => [self]
     Nop => [self]
     LoadAddr => self.legalize_load_addr(builder)
     Cast(_) => self.legalize_cast(builder)
     Intrinsic(_) => raise LegalizeError("Unimplmented Intrinsic legalize Yet")
     op => raise LegalizeError("Unimplmented \{op} Yet")
+  }
+}
+
+///|
+/// Call targets are a label (direct) or a register (indirect).
+/// Register allocation can spill the target register, leaving a
+/// `Mem` first use; load it into a reserved keeped temporary
+/// immediately before the call so every backend sees a register.
+fn Instruction::legalize_call(
+  self : Instruction,
+  builder : IRBuilder,
+) -> Array[Instruction] raise MIRError {
+  let { func, .. } = builder
+  match self.uses.get(0) {
+    Some(Mem(base, offset)) => {
+      let tmp = func.keeped_treg1()
+      let load = builder.build_loadi(64, dst=tmp, base~, offset~)
+      let new_uses : Array[Operand] = [IRegister(tmp)]
+      for i in 1..<self.uses.length() {
+        new_uses.push(self.uses[i])
+      }
+      let rewritten = Instruction::new(
+        Call,
+        self.defs.copy(),
+        new_uses,
+        self.bb,
+      )
+      [load, rewritten]
+    }
+    _ => [self]
+  }
+}
+
+///|
+/// Pick a keeped temporary that is not among `avoid` (the
+/// register uses of the instruction being expanded). A legalize
+/// expansion that writes a keeped temp which is also a live
+/// input of the same instruction would clobber that input before
+/// the instruction reads it — this happens in the second
+/// `alloc_register` round, where round 1 already materialized an
+/// immediate or load into a keeped temp. Falls back to a fresh
+/// virtual register when both keeped temps are in use.
+fn pick_keeped_treg(func : Function, avoid : Array[IRegister]) -> IRegister {
+  let (t1, t2) = func.keeped_treg2()
+  if !avoid.contains(t1) {
+    t1
+  } else if !avoid.contains(t2) {
+    t2
+  } else {
+    func.new_virtual_reg()
+  }
+}
+
+///|
+/// Float analogue of `pick_keeped_treg`.
+fn pick_keeped_ftreg(func : Function, avoid : Array[FRegister]) -> FRegister {
+  let (t1, t2) = func.keeped_ftreg2()
+  if !avoid.contains(t1) {
+    t1
+  } else if !avoid.contains(t2) {
+    t2
+  } else {
+    func.new_virtual_freg()
+  }
+}
+
+///|
+/// Store a `bits`-wide integer value in register `src` to
+/// `Mem(base, offset)`. Spill slots (`FramePtrPrim`) are always
+/// 8 bytes wide and a later load of the same slot may use a
+/// wider width than the store, so a narrow value is
+/// sign-extended to 64 bits and the slot is written in full —
+/// otherwise the load reads stale upper bits. Non-spill
+/// destinations keep the original width.
+fn store_mem_result(
+  builder : IRBuilder,
+  func : Function,
+  base : IRegister,
+  offset : Int64,
+  bits : Int32,
+  src : IRegister,
+) -> Array[Instruction] raise MIRError {
+  // Spill slots are `FramePtrPrim` with a non-negative offset
+  // (multiples of 8); negative offsets are real allocas of their
+  // own width, whose neighbours must not be clobbered by a
+  // widened store.
+  if base is FramePtrPrim && offset >= 0 && bits != 64 {
+    let dst = func.new_virtual_reg()
+    [
+      builder.build_sext(from_ty_size=bits, to_ty_size=64, dst~, src~),
+      builder.build_storei(64, src=dst, base~, offset~),
+    ]
+  } else {
+    [builder.build_storei(bits, src~, base~, offset~)]
   }
 }
 
@@ -155,16 +249,16 @@ fn Instruction::legalize_ibinary(
         builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
         builder.build_loadi(bits, dst=v2, base=b2, offset=o2),
         builder.build_ibinary(binop, bits, dst=v1, src1=v1, src2=v2),
-        builder.build_storei(bits, src=v1, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, bits, v1)
     }
     { defs: [Mem(base, offset)], uses: [Mem(b1, o1), IRegister(r2)], .. } => {
-      let v1 = func.keeped_treg1()
+      let v1 = pick_keeped_treg(func, [r2])
       [
         builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
         builder.build_ibinary(binop, bits, dst=v1, src1=v1, src2=r2),
-        builder.build_storei(bits, src=v1, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, bits, v1)
     }
     { defs: [Mem(base, offset)], uses: [Mem(b1, o1), Imm(i2)], .. } => {
       let v1 = func.keeped_treg1()
@@ -172,47 +266,45 @@ fn Instruction::legalize_ibinary(
         [
           builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
           builder.build_ibinary_imm(binop, bits, dst=v1, src1=v1, src2=i2),
-          builder.build_storei(bits, src=v1, base~, offset~),
-        ]
+        ] +
+        store_mem_result(builder, func, base, offset, bits, v1)
       } else {
         let v2 = func.new_virtual_reg()
         [
           builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
           builder.build_imove_imm(bits, dst=v2, src=i2),
           builder.build_ibinary(binop, bits, dst=v1, src1=v1, src2=v2),
-          builder.build_storei(bits, src=v1, base~, offset~),
-        ]
+        ] +
+        store_mem_result(builder, func, base, offset, bits, v1)
       }
     }
     { defs: [Mem(base, offset)], uses: [IRegister(r1), Mem(b2, o2)], .. } => {
-      let v2 = func.keeped_treg1()
+      let v2 = pick_keeped_treg(func, [r1])
       [
         builder.build_loadi(bits, dst=v2, base=b2, offset=o2),
         builder.build_ibinary(binop, bits, dst=v2, src1=r1, src2=v2),
-        builder.build_storei(bits, src=v2, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, bits, v2)
     }
-    { defs: [Mem(base, offset)], uses: [IRegister(r1), IRegister(r2)], .. } => {
-      let vdst = func.keeped_treg1()
-      [
-        builder.build_ibinary(binop, bits, dst=vdst, src1=r1, src2=r2),
-        builder.build_storei(bits, src=vdst, base~, offset~),
-      ]
-    }
+    { defs: [Mem(base, offset)], uses: [IRegister(r1), IRegister(r2)], .. } =>
+      // Compute into the first operand: both operands may already
+      // be keeped temps, and a fresh vreg here would spill again
+      // in the next coloring round (its live-in covers every
+      // colorable register), looping forever.
+      [builder.build_ibinary(binop, bits, dst=r1, src1=r1, src2=r2)] +
+      store_mem_result(builder, func, base, offset, bits, r1)
     { defs: [Mem(base, offset)], uses: [IRegister(r1), Imm(i2)], .. } => {
-      let vdst = func.keeped_treg1()
+      let vdst = pick_keeped_treg(func, [r1])
       if func.mod.arch_config.is_valid_imm(i2) {
-        [
-          builder.build_ibinary_imm(binop, bits, dst=vdst, src1=r1, src2=i2),
-          builder.build_storei(bits, src=vdst, base~, offset~),
-        ]
+        [builder.build_ibinary_imm(binop, bits, dst=vdst, src1=r1, src2=i2)] +
+        store_mem_result(builder, func, base, offset, bits, vdst)
       } else {
         let v2 = func.new_virtual_reg()
         [
           builder.build_imove_imm(bits, dst=v2, src=i2),
           builder.build_ibinary(binop, bits, dst=vdst, src1=r1, src2=v2),
-          builder.build_storei(bits, src=vdst, base~, offset~),
-        ]
+        ] +
+        store_mem_result(builder, func, base, offset, bits, vdst)
       }
     }
     { defs: [Mem(base, offset)], uses: [Imm(i1), Mem(b2, o2)], .. } if binop.is_commutative() => {
@@ -221,16 +313,16 @@ fn Instruction::legalize_ibinary(
         [
           builder.build_loadi(bits, dst=v, base=b2, offset=o2),
           builder.build_ibinary_imm(binop, bits, dst=v, src1=v, src2=i1),
-          builder.build_storei(bits, src=v, base~, offset~),
-        ]
+        ] +
+        store_mem_result(builder, func, base, offset, bits, v)
       } else {
         let v2 = func.new_virtual_reg()
         [
           builder.build_loadi(bits, dst=v, base=b2, offset=o2),
           builder.build_imove_imm(bits, dst=v2, src=i1),
           builder.build_ibinary(binop, bits, dst=v, src1=v, src2=v2),
-          builder.build_storei(bits, src=v, base~, offset~),
-        ]
+        ] +
+        store_mem_result(builder, func, base, offset, bits, v)
       }
     }
     { defs: [Mem(base, offset)], uses: [Imm(i1), Mem(b2, o2)], .. } => {
@@ -239,32 +331,30 @@ fn Instruction::legalize_ibinary(
         builder.build_loadi(bits, dst=v2, base=b2, offset=o2),
         builder.build_imove_imm(bits, dst=v1, src=i1),
         builder.build_ibinary(binop, bits, dst=v1, src1=v1, src2=v2),
-        builder.build_storei(bits, src=v1, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, bits, v1)
     }
     { defs: [Mem(base, offset)], uses: [Imm(i1), IRegister(r2)], .. } if binop.is_commutative() => {
-      let v = func.keeped_treg1()
+      let v = pick_keeped_treg(func, [r2])
       if func.mod.arch_config.is_valid_imm(i1) {
-        [
-          builder.build_ibinary_imm(binop, bits, dst=v, src1=r2, src2=i1),
-          builder.build_storei(bits, src=v, base~, offset~),
-        ]
+        [builder.build_ibinary_imm(binop, bits, dst=v, src1=r2, src2=i1)] +
+        store_mem_result(builder, func, base, offset, bits, v)
       } else {
         let v2 = func.new_virtual_reg()
         [
           builder.build_imove_imm(bits, dst=v2, src=i1),
           builder.build_ibinary(binop, bits, dst=v, src1=r2, src2=v2),
-          builder.build_storei(bits, src=v, base~, offset~),
-        ]
+        ] +
+        store_mem_result(builder, func, base, offset, bits, v)
       }
     }
     { defs: [Mem(base, offset)], uses: [Imm(i1), IRegister(r2)], .. } => {
-      let v1 = func.keeped_treg1()
+      let v1 = pick_keeped_treg(func, [r2])
       [
         builder.build_imove_imm(bits, dst=v1, src=i1),
         builder.build_ibinary(binop, bits, dst=v1, src1=v1, src2=r2),
-        builder.build_storei(bits, src=v1, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, bits, v1)
     }
     { defs: [Mem(base, offset)], uses: [Imm(i1), Imm(i2)], .. } => {
       let i = match binop {
@@ -282,10 +372,8 @@ fn Instruction::legalize_ibinary(
         AShr => i1 >> i2.to_int()
       }
       let vdst = func.keeped_treg1()
-      [
-        builder.build_imove_imm(bits, dst=vdst, src=i),
-        builder.build_storei(bits, src=vdst, base~, offset~),
-      ]
+      [builder.build_imove_imm(bits, dst=vdst, src=i)] +
+      store_mem_result(builder, func, base, offset, bits, vdst)
     }
     { defs: [IRegister(rdst)], uses: [Mem(b1, o1), Mem(b2, o2)], .. } => {
       let (v1, v2) = func.keeped_treg2()
@@ -296,7 +384,7 @@ fn Instruction::legalize_ibinary(
       ]
     }
     { defs: [IRegister(rdst)], uses: [Mem(b1, o1), IRegister(r2)], .. } => {
-      let v1 = func.keeped_treg1()
+      let v1 = pick_keeped_treg(func, [r2])
       [
         builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
         builder.build_ibinary(binop, bits, dst=rdst, src1=v1, src2=r2),
@@ -319,7 +407,7 @@ fn Instruction::legalize_ibinary(
       }
     }
     { defs: [IRegister(rdst)], uses: [IRegister(r1), Mem(b2, o2)], .. } => {
-      let v2 = func.keeped_treg1()
+      let v2 = pick_keeped_treg(func, [r1])
       [
         builder.build_loadi(bits, dst=v2, base=b2, offset=o2),
         builder.build_ibinary(binop, bits, dst=rdst, src1=r1, src2=v2),
@@ -332,7 +420,7 @@ fn Instruction::legalize_ibinary(
         [self]
       } else {
         // Load large immediate into a register first
-        let tmp_reg = func.keeped_treg1()
+        let tmp_reg = pick_keeped_treg(func, [r1])
         [
           builder.build_imove_imm(bits, dst=tmp_reg, src=i2),
           builder.build_ibinary(binop, bits, dst=rdst, src1=r1, src2=tmp_reg),
@@ -349,14 +437,14 @@ fn Instruction::legalize_ibinary(
         [builder.build_ibinary_imm(binop, bits, dst=rdst, src1=r2, src2=i)]
       } else {
         // Load large immediate into a register first
-        let tmp_reg = func.keeped_treg1()
+        let tmp_reg = pick_keeped_treg(func, [r2])
         [
           builder.build_imove_imm(bits, dst=tmp_reg, src=i),
           builder.build_ibinary(binop, bits, dst=rdst, src1=r2, src2=tmp_reg),
         ]
       }
     { defs: [IRegister(rdst)], uses: [Imm(i), IRegister(r2)], .. } => {
-      let v1 = func.keeped_treg1()
+      let v1 = pick_keeped_treg(func, [r2])
       [
         builder.build_imove_imm(bits, dst=v1, src=i),
         builder.build_ibinary(binop, bits, dst=rdst, src1=v1, src2=r2),
@@ -384,25 +472,21 @@ pub fn Instruction::legalize_iunary(
       [
         builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
         builder.build_iunary(unop, bits, dst=vdst, src=v1),
-        builder.build_storei(bits, src=vdst, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, bits, vdst)
     }
     { defs: [Mem(base, offset)], uses: [IRegister(r1)], .. } => {
-      let vdst = func.keeped_treg1()
-      [
-        builder.build_iunary(unop, bits, dst=vdst, src=r1),
-        builder.build_storei(bits, src=vdst, base~, offset~),
-      ]
+      let vdst = pick_keeped_treg(func, [r1])
+      [builder.build_iunary(unop, bits, dst=vdst, src=r1)] +
+      store_mem_result(builder, func, base, offset, bits, vdst)
     }
     { defs: [Mem(base, offset)], uses: [Imm(i1)], .. } => {
       let i = match unop {
         Not => i1.lnot()
       }
       let vdst = func.keeped_treg1()
-      [
-        builder.build_imove_imm(bits, dst=vdst, src=i),
-        builder.build_storei(bits, src=vdst, base~, offset~),
-      ]
+      [builder.build_imove_imm(bits, dst=vdst, src=i)] +
+      store_mem_result(builder, func, base, offset, bits, vdst)
     }
     { defs: [IRegister(rdst)], uses: [Mem(b1, o1)], .. } => {
       let v1 = func.keeped_treg1()
@@ -451,8 +535,8 @@ pub fn Instruction::legalize_icmp(
         builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
         builder.build_loadi(bits, dst=v2, base=b2, offset=o2),
         builder.build_icmp(cmpop, bits, dst=vdst, src1=v1, src2=v2),
-        builder.build_storei(32, src=vdst, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, 32, vdst)
     }
     {
       opcode: ICmp(cmpop, bits),
@@ -460,13 +544,13 @@ pub fn Instruction::legalize_icmp(
       uses: [Mem(b1, o1), IRegister(r2)],
       ..
     } => {
-      let v1 = func.keeped_treg1()
+      let v1 = pick_keeped_treg(func, [r2])
       let vdst = v1 // Reuse v1 for the result
       [
         builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
         builder.build_icmp(cmpop, bits, dst=vdst, src1=v1, src2=r2),
-        builder.build_storei(32, src=vdst, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, 32, vdst)
     }
     {
       opcode: ICmp(cmpop, bits),
@@ -480,8 +564,8 @@ pub fn Instruction::legalize_icmp(
         builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
         builder.build_imove_imm(bits, dst=v2, src=i2),
         builder.build_icmp(cmpop, bits, dst=vdst, src1=v1, src2=v2),
-        builder.build_storei(32, src=vdst, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, 32, vdst)
     }
     {
       opcode: ICmp(cmpop, bits),
@@ -489,26 +573,25 @@ pub fn Instruction::legalize_icmp(
       uses: [IRegister(r1), Mem(b2, o2)],
       ..
     } => {
-      let v2 = func.keeped_treg1()
+      let v2 = pick_keeped_treg(func, [r1])
       let vdst = v2 // Reuse v2 for the result
       [
         builder.build_loadi(bits, dst=v2, base=b2, offset=o2),
         builder.build_icmp(cmpop, bits, dst=vdst, src1=r1, src2=v2),
-        builder.build_storei(32, src=vdst, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, 32, vdst)
     }
     {
       opcode: ICmp(cmpop, bits),
       defs: [Mem(base, offset)],
       uses: [IRegister(r1), IRegister(r2)],
       ..
-    } => {
-      let vdst = func.keeped_treg1()
-      [
-        builder.build_icmp(cmpop, bits, dst=vdst, src1=r1, src2=r2),
-        builder.build_storei(32, src=vdst, base~, offset~),
-      ]
-    }
+    } =>
+      // Compare into the first operand (see the IBinary arm above:
+      // both operands may be keeped temps, and a fresh vreg would
+      // spill again in the next coloring round).
+      [builder.build_icmp(cmpop, bits, dst=r1, src1=r1, src2=r2)] +
+      store_mem_result(builder, func, base, offset, 32, r1)
     {
       opcode: ICmp(cmpop, bits),
       defs: [Mem(base, offset)],
@@ -519,8 +602,8 @@ pub fn Instruction::legalize_icmp(
       [
         builder.build_imove_imm(bits, dst=v2, src=i2),
         builder.build_icmp(cmpop, bits, dst=vdst, src1=r1, src2=v2),
-        builder.build_storei(32, src=vdst, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, 32, vdst)
     }
     {
       opcode: ICmp(cmpop, bits),
@@ -541,7 +624,7 @@ pub fn Instruction::legalize_icmp(
       uses: [Mem(b1, o1), IRegister(r2)],
       ..
     } => {
-      let v1 = func.keeped_treg1()
+      let v1 = pick_keeped_treg(func, [r2])
       [
         builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
         builder.build_icmp(cmpop, bits, dst=rdst, src1=v1, src2=r2),
@@ -566,7 +649,7 @@ pub fn Instruction::legalize_icmp(
       uses: [IRegister(r1), Mem(b2, o2)],
       ..
     } => {
-      let v2 = func.keeped_treg1()
+      let v2 = pick_keeped_treg(func, [r1])
       [
         builder.build_loadi(bits, dst=v2, base=b2, offset=o2),
         builder.build_icmp(cmpop, bits, dst=rdst, src1=r1, src2=v2),
@@ -609,10 +692,8 @@ pub fn Instruction::legalize_iload(
   match self {
     { defs: [Mem(base, offset)], uses: [Mem(b1, o1)], .. } => {
       let v1 = func.keeped_treg1()
-      [
-        builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
-        builder.build_storei(bits, src=v1, base~, offset~),
-      ]
+      [builder.build_loadi(bits, dst=v1, base=b1, offset=o1)] +
+      store_mem_result(builder, func, base, offset, bits, v1)
     }
     { defs: [IRegister(_)], uses: [Mem(_)], .. } as inst => [inst]
     _ => raise LegalizeError("Unhandled ILoad legalization case: \{self}")
@@ -634,10 +715,8 @@ pub fn Instruction::legalize_istore(
   match self {
     { defs: [], uses: [Mem(base, offset), Mem(b1, o1)], .. } => {
       let v1 = func.keeped_treg1()
-      [
-        builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
-        builder.build_storei(bits, src=v1, base~, offset~),
-      ]
+      [builder.build_loadi(bits, dst=v1, base=b1, offset=o1)] +
+      store_mem_result(builder, func, base, offset, bits, v1)
     }
     { defs: [], uses: [Mem(_), IRegister(_)], .. } as inst => [inst]
     _ => raise LegalizeError("Unhandled IStore legalization case: \{self}")
@@ -657,30 +736,34 @@ pub fn Instruction::legalize_imove(
     panic()
   }
   match self {
+    // Memory destinations that are spill slots (non-negative
+    // `FramePtrPrim` offsets, 8 bytes wide) are written as a
+    // full 64-bit slot: a narrower store would leave stale
+    // upper bits that a later 64-bit load of the same slot
+    // would read as garbage. Real allocas keep their width.
     { defs: [Mem(base, offset)], uses: [Mem(b1, o1)], .. } => {
       let v1 = func.keeped_treg1()
-      [
-        builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
-        builder.build_storei(bits, src=v1, base~, offset~),
-      ]
+      [builder.build_loadi(bits, dst=v1, base=b1, offset=o1)] +
+      store_mem_result(builder, func, base, offset, bits, v1)
     }
     { defs: [Mem(base, offset)], uses: [IRegister(r1)], .. } => {
-      let vdst = func.keeped_treg1()
-      [
-        builder.build_imove(bits, dst=vdst, src=r1),
-        builder.build_storei(bits, src=vdst, base~, offset~),
-      ]
+      let v1 = func.keeped_treg1()
+      [builder.build_imove(bits, dst=v1, src=r1)] +
+      store_mem_result(builder, func, base, offset, bits, v1)
     }
     { defs: [Mem(base, offset)], uses: [Imm(i1)], .. } => {
-      let vdst = func.keeped_treg1()
-      [
-        builder.build_imove_imm(bits, dst=vdst, src=i1),
-        builder.build_storei(bits, src=vdst, base~, offset~),
-      ]
+      let v1 = func.keeped_treg1()
+      [builder.build_imove_imm(bits, dst=v1, src=i1)] +
+      store_mem_result(builder, func, base, offset, bits, v1)
     }
     { defs: [IRegister(d)], uses: [IRegister(s)], .. } if d == s => []
     { defs: [IRegister(_)], uses: [IRegister(_)], .. } as inst => [inst]
     { defs: [IRegister(_)], uses: [Imm(_)], .. } as inst => [inst]
+    { defs: [IRegister(d)], uses: [Mem(b1, o1)], .. } =>
+      // Register from memory (e.g. a spilled frame slot, `fp + 8`):
+      // this is exactly an integer load, which every backend already
+      // emits from memory operands.
+      [builder.build_loadi(bits, dst=d, base=b1, offset=o1)]
     _ => raise LegalizeError("Unhandled IMove legalization case: \{self}")
   }
 }
@@ -722,7 +805,7 @@ pub fn Instruction::legalize_branch(
       uses: [Mem(b1, o1), IRegister(r2), Label(true_label), Label(false_label)],
       ..
     } => {
-      let v1 = func.keeped_treg1()
+      let v1 = pick_keeped_treg(func, [r2])
       [
         builder.build_loadi(bits, dst=v1, base=b1, offset=o1),
         builder.build_branch(
@@ -758,7 +841,7 @@ pub fn Instruction::legalize_branch(
       uses: [IRegister(r1), Mem(b2, o2), Label(true_label), Label(false_label)],
       ..
     } => {
-      let v2 = func.keeped_treg1()
+      let v2 = pick_keeped_treg(func, [r1])
       [
         builder.build_loadi(bits, dst=v2, base=b2, offset=o2),
         builder.build_branch(
@@ -778,7 +861,7 @@ pub fn Instruction::legalize_branch(
       uses: [IRegister(r1), Imm(i2), Label(true_label), Label(false_label)],
       ..
     } => {
-      let v2 = func.keeped_treg1()
+      let v2 = pick_keeped_treg(func, [r1])
       [
         builder.build_imove_imm(bits, dst=v2, src=i2),
         builder.build_branch(
@@ -815,7 +898,7 @@ pub fn Instruction::legalize_branch(
       uses: [Imm(i1), IRegister(r2), Label(true_label), Label(false_label)],
       ..
     } => {
-      let v1 = func.keeped_treg1()
+      let v1 = pick_keeped_treg(func, [r2])
       [
         builder.build_imove_imm(bits, dst=v1, src=i1),
         builder.build_branch(
@@ -879,7 +962,7 @@ pub fn Instruction::legalize_fbinary(
       ]
     }
     { defs: [Mem(base, offset)], uses: [Mem(b1, o1), FRegister(r2)], .. } => {
-      let v1 = func.keeped_ftreg1()
+      let v1 = pick_keeped_ftreg(func, [r2])
       let vdst = v1 // Reuse v1 for the result
       [
         builder.build_loadf(bits, dst=v1, base=b1, offset=o1),
@@ -888,7 +971,7 @@ pub fn Instruction::legalize_fbinary(
       ]
     }
     { defs: [Mem(base, offset)], uses: [FRegister(r1), Mem(b2, o2)], .. } => {
-      let v2 = func.keeped_ftreg1()
+      let v2 = pick_keeped_ftreg(func, [r1])
       let vdst = v2 // Reuse v2 for the result
       [
         builder.build_loadf(bits, dst=v2, base=b2, offset=o2),
@@ -896,13 +979,14 @@ pub fn Instruction::legalize_fbinary(
         builder.build_storef(bits, src=vdst, base~, offset~),
       ]
     }
-    { defs: [Mem(base, offset)], uses: [FRegister(r1), FRegister(r2)], .. } => {
-      let vdst = func.keeped_ftreg1()
+    { defs: [Mem(base, offset)], uses: [FRegister(r1), FRegister(r2)], .. } =>
+      // Compute into the first operand (see the IBinary arm above:
+      // both operands may be keeped temps, and a fresh vreg would
+      // spill again in the next coloring round).
       [
-        builder.build_fbinary(binop, bits, dst=vdst, src1=r1, src2=r2),
-        builder.build_storef(bits, src=vdst, base~, offset~),
+        builder.build_fbinary(binop, bits, dst=r1, src1=r1, src2=r2),
+        builder.build_storef(bits, src=r1, base~, offset~),
       ]
-    }
     { defs: [FRegister(rdst)], uses: [Mem(b1, o1), Mem(b2, o2)], .. } => {
       let (v1, v2) = func.keeped_ftreg2()
       [
@@ -912,14 +996,14 @@ pub fn Instruction::legalize_fbinary(
       ]
     }
     { defs: [FRegister(rdst)], uses: [Mem(b1, o1), FRegister(r2)], .. } => {
-      let v1 = func.keeped_ftreg1()
+      let v1 = pick_keeped_ftreg(func, [r2])
       [
         builder.build_loadf(bits, dst=v1, base=b1, offset=o1),
         builder.build_fbinary(binop, bits, dst=rdst, src1=v1, src2=r2),
       ]
     }
     { defs: [FRegister(rdst)], uses: [FRegister(r1), Mem(b2, o2)], .. } => {
-      let v2 = func.keeped_ftreg1()
+      let v2 = pick_keeped_ftreg(func, [r1])
       [
         builder.build_loadf(bits, dst=v2, base=b2, offset=o2),
         builder.build_fbinary(binop, bits, dst=rdst, src1=r1, src2=v2),
@@ -953,7 +1037,7 @@ pub fn Instruction::legalize_funary(
       ]
     }
     { defs: [Mem(base, offset)], uses: [FRegister(r1)], .. } => {
-      let vdst = func.keeped_ftreg1()
+      let vdst = pick_keeped_ftreg(func, [r1])
       [
         builder.build_funary(unop, bits, dst=vdst, src=r1),
         builder.build_storef(bits, src=vdst, base~, offset~),
@@ -991,33 +1075,31 @@ pub fn Instruction::legalize_fcmp(
         builder.build_loadf(bits, dst=v1, base=b1, offset=o1),
         builder.build_loadf(bits, dst=v2, base=b2, offset=o2),
         builder.build_fcmp(fcmpop, bits, dst=vdst, src1=v1, src2=v2),
-        builder.build_storei(32, src=vdst, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, 32, vdst)
     }
     { defs: [Mem(base, offset)], uses: [Mem(b1, o1), FRegister(r2)], .. } => {
-      let v1 = func.keeped_ftreg1()
+      let v1 = pick_keeped_ftreg(func, [r2])
       let vdst = func.keeped_treg1()
       [
         builder.build_loadf(bits, dst=v1, base=b1, offset=o1),
         builder.build_fcmp(fcmpop, bits, dst=vdst, src1=v1, src2=r2),
-        builder.build_storei(32, src=vdst, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, 32, vdst)
     }
     { defs: [Mem(base, offset)], uses: [FRegister(r1), Mem(b2, o2)], .. } => {
-      let v2 = func.keeped_ftreg1()
+      let v2 = pick_keeped_ftreg(func, [r1])
       let vdst = func.keeped_treg1()
       [
         builder.build_loadf(bits, dst=v2, base=b2, offset=o2),
         builder.build_fcmp(fcmpop, bits, dst=vdst, src1=r1, src2=v2),
-        builder.build_storei(32, src=vdst, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, 32, vdst)
     }
     { defs: [Mem(base, offset)], uses: [FRegister(r1), FRegister(r2)], .. } => {
       let vdst = func.keeped_treg1()
-      [
-        builder.build_fcmp(fcmpop, bits, dst=vdst, src1=r1, src2=r2),
-        builder.build_storei(32, src=vdst, base~, offset~),
-      ]
+      [builder.build_fcmp(fcmpop, bits, dst=vdst, src1=r1, src2=r2)] +
+      store_mem_result(builder, func, base, offset, 32, vdst)
     }
     { defs: [IRegister(rdst)], uses: [Mem(b1, o1), Mem(b2, o2)], .. } => {
       let (v1, v2) = func.keeped_ftreg2()
@@ -1028,14 +1110,14 @@ pub fn Instruction::legalize_fcmp(
       ]
     }
     { defs: [IRegister(rdst)], uses: [Mem(b1, o1), FRegister(r2)], .. } => {
-      let v1 = func.keeped_ftreg1()
+      let v1 = pick_keeped_ftreg(func, [r2])
       [
         builder.build_loadf(bits, dst=v1, base=b1, offset=o1),
         builder.build_fcmp(fcmpop, bits, dst=rdst, src1=v1, src2=r2),
       ]
     }
     { defs: [IRegister(rdst)], uses: [FRegister(r1), Mem(b2, o2)], .. } => {
-      let v2 = func.keeped_ftreg1()
+      let v2 = pick_keeped_ftreg(func, [r1])
       [
         builder.build_loadf(bits, dst=v2, base=b2, offset=o2),
         builder.build_fcmp(fcmpop, bits, dst=rdst, src1=r1, src2=v2),
@@ -1203,10 +1285,8 @@ pub fn Instruction::legalize_imovef(
   match self {
     { defs: [Mem(base, offset)], uses: [FRegister(r1)], .. } => {
       let vdst = func.keeped_treg1()
-      [
-        builder.build_fmove_to_ireg(bits, dst=vdst, src=r1),
-        builder.build_storei(bits, src=vdst, base~, offset~),
-      ]
+      [builder.build_fmove_to_ireg(bits, dst=vdst, src=r1)] +
+      store_mem_result(builder, func, base, offset, bits, vdst)
     }
     { defs: [IRegister(_)], uses: [FRegister(_)], .. } as inst => [inst]
     { defs: [IRegister(rdst)], uses: [Mem(base, offset)], .. } => {
@@ -1435,10 +1515,8 @@ pub fn Instruction::legalize_cast_trunc(
     }
     { defs: [Mem(base, offset)], uses: [IRegister(src)], .. } => {
       let dst_reg = func.keeped_treg1()
-      [
-        builder.build_trunc(from_ty_size~, to_ty_size~, dst=dst_reg, src~),
-        builder.build_storei(to_ty_size, src=dst_reg, base~, offset~),
-      ]
+      [builder.build_trunc(from_ty_size~, to_ty_size~, dst=dst_reg, src~)] +
+      store_mem_result(builder, func, base, offset, to_ty_size, dst_reg)
     }
     { defs: [Mem(base, offset)], uses: [Imm(imm_val)], .. } => {
       let (tmp_reg, dst_reg) = func.keeped_treg2()
@@ -1450,8 +1528,8 @@ pub fn Instruction::legalize_cast_trunc(
           dst=dst_reg,
           src=tmp_reg,
         ),
-        builder.build_storei(to_ty_size, src=dst_reg, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, to_ty_size, dst_reg)
     }
     { defs: [Mem(base, offset)], uses: [Mem(src_base, src_offset)], .. } => {
       let (tmp_reg, dst_reg) = func.keeped_treg2()
@@ -1468,8 +1546,8 @@ pub fn Instruction::legalize_cast_trunc(
           dst=dst_reg,
           src=tmp_reg,
         ),
-        builder.build_storei(to_ty_size, src=dst_reg, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, to_ty_size, dst_reg)
     }
     _ => raise LegalizeError("Unhandled Trunc legalization case: \{self}")
   }
@@ -1506,18 +1584,16 @@ pub fn Instruction::legalize_cast_zext(
     }
     { defs: [Mem(base, offset)], uses: [IRegister(src)], .. } => {
       let dst_reg = func.keeped_treg1()
-      [
-        builder.build_zext(from_ty_size~, to_ty_size~, dst=dst_reg, src~),
-        builder.build_storei(to_ty_size, src=dst_reg, base~, offset~),
-      ]
+      [builder.build_zext(from_ty_size~, to_ty_size~, dst=dst_reg, src~)] +
+      store_mem_result(builder, func, base, offset, to_ty_size, dst_reg)
     }
     { defs: [Mem(base, offset)], uses: [Imm(imm_val)], .. } => {
       let (tmp_reg, dst_reg) = func.keeped_treg2()
       [
         builder.build_imove_imm(from_ty_size, dst=tmp_reg, src=imm_val),
         builder.build_zext(from_ty_size~, to_ty_size~, dst=dst_reg, src=tmp_reg),
-        builder.build_storei(to_ty_size, src=dst_reg, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, to_ty_size, dst_reg)
     }
     { defs: [Mem(base, offset)], uses: [Mem(src_base, src_offset)], .. } => {
       let (tmp_reg, dst_reg) = func.keeped_treg2()
@@ -1529,8 +1605,8 @@ pub fn Instruction::legalize_cast_zext(
           offset=src_offset,
         ),
         builder.build_zext(from_ty_size~, to_ty_size~, dst=dst_reg, src=tmp_reg),
-        builder.build_storei(to_ty_size, src=dst_reg, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, to_ty_size, dst_reg)
     }
     _ => raise LegalizeError("Unhandled ZExt legalization case: \{self}")
   }
@@ -1567,18 +1643,16 @@ pub fn Instruction::legalize_cast_sext(
     }
     { defs: [Mem(base, offset)], uses: [IRegister(src)], .. } => {
       let dst_reg = func.keeped_treg1()
-      [
-        builder.build_sext(from_ty_size~, to_ty_size~, dst=dst_reg, src~),
-        builder.build_storei(to_ty_size, src=dst_reg, base~, offset~),
-      ]
+      [builder.build_sext(from_ty_size~, to_ty_size~, dst=dst_reg, src~)] +
+      store_mem_result(builder, func, base, offset, to_ty_size, dst_reg)
     }
     { defs: [Mem(base, offset)], uses: [Imm(imm_val)], .. } => {
       let (tmp_reg, dst_reg) = func.keeped_treg2()
       [
         builder.build_imove_imm(from_ty_size, dst=tmp_reg, src=imm_val),
         builder.build_sext(from_ty_size~, to_ty_size~, dst=dst_reg, src=tmp_reg),
-        builder.build_storei(to_ty_size, src=dst_reg, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, to_ty_size, dst_reg)
     }
     { defs: [Mem(base, offset)], uses: [Mem(src_base, src_offset)], .. } => {
       let (tmp_reg, dst_reg) = func.keeped_treg2()
@@ -1590,8 +1664,8 @@ pub fn Instruction::legalize_cast_sext(
           offset=src_offset,
         ),
         builder.build_sext(from_ty_size~, to_ty_size~, dst=dst_reg, src=tmp_reg),
-        builder.build_storei(to_ty_size, src=dst_reg, base~, offset~),
-      ]
+      ] +
+      store_mem_result(builder, func, base, offset, to_ty_size, dst_reg)
     }
     _ => raise LegalizeError("Unhandled SExt legalization case: \{self}")
   }

@@ -1,7 +1,8 @@
 ///|
+#derive(Show)
 pub suberror MIRToAArch64Error {
   MIRToAArch64Error(String)
-} derive(Show)
+}
 
 ///|
 #callsite(autofill(loc))
@@ -1247,23 +1248,34 @@ fn i64_not_mir_to_aarch64(
 fn cmp_eq_mir_to_aarch64(
   inst : @MoonMIR.Instruction,
 ) -> Array[AArch64Asm] raise MIRToAArch64Error {
-  guard inst is { opcode: ICmp(Eq, _), .. } else {
-    println(
-      "Compiler ICE: cmp_eq_mir_to_aarch64 called with non-eq instruction: \{inst}",
-    )
-    panic()
+  let bits = match inst.opcode {
+    ICmp(Eq, b) => b
+    _ => {
+      println(
+        "Compiler ICE: cmp_eq_mir_to_aarch64 called with non-eq instruction: \{inst}",
+      )
+      panic()
+    }
   }
   match inst {
     { defs: [IRegister(d)], uses: [IRegister(r1), IRegister(r2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
       let src2 = Reg::from_mir_reg(r2)
-      [Cmp64(src1, src2), Cset(dst, "eq")]
+      if bits == 32 {
+        [Cmp32(src1.to_wreg(), src2.to_wreg()), Cset(dst, "eq")]
+      } else {
+        [Cmp64(src1, src2), Cset(dst, "eq")]
+      }
     }
     { defs: [IRegister(d)], uses: [IRegister(r1), Imm(i2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
-      [Cmp64Imm(src1, i2.to_int()), Cset(dst, "eq")]
+      if bits == 32 {
+        [Cmp32Imm(src1.to_wreg(), i2.to_int()), Cset(dst, "eq")]
+      } else {
+        [Cmp64Imm(src1, i2.to_int()), Cset(dst, "eq")]
+      }
     }
     _ =>
       raise MIRToAArch64Error("Error: Unsupported MoonMIR instruction: \{inst}")
@@ -1274,23 +1286,34 @@ fn cmp_eq_mir_to_aarch64(
 fn cmp_ne_mir_to_aarch64(
   inst : @MoonMIR.Instruction,
 ) -> Array[AArch64Asm] raise MIRToAArch64Error {
-  guard inst is { opcode: ICmp(Ne, _), .. } else {
-    println(
-      "Compiler ICE: cmp_ne_mir_to_aarch64 called with non-ne instruction: \{inst}",
-    )
-    panic()
+  let bits = match inst.opcode {
+    ICmp(Ne, b) => b
+    _ => {
+      println(
+        "Compiler ICE: cmp_ne_mir_to_aarch64 called with non-ne instruction: \{inst}",
+      )
+      panic()
+    }
   }
   match inst {
     { defs: [IRegister(d)], uses: [IRegister(r1), IRegister(r2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
       let src2 = Reg::from_mir_reg(r2)
-      [Cmp64(src1, src2), Cset(dst, "ne")]
+      if bits == 32 {
+        [Cmp32(src1.to_wreg(), src2.to_wreg()), Cset(dst, "ne")]
+      } else {
+        [Cmp64(src1, src2), Cset(dst, "ne")]
+      }
     }
     { defs: [IRegister(d)], uses: [IRegister(r1), Imm(i2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
-      [Cmp64Imm(src1, i2.to_int()), Cset(dst, "ne")]
+      if bits == 32 {
+        [Cmp32Imm(src1.to_wreg(), i2.to_int()), Cset(dst, "ne")]
+      } else {
+        [Cmp64Imm(src1, i2.to_int()), Cset(dst, "ne")]
+      }
     }
     _ =>
       raise MIRToAArch64Error("Error: Unsupported MoonMIR instruction: \{inst}")
@@ -1301,23 +1324,34 @@ fn cmp_ne_mir_to_aarch64(
 fn cmp_lt_mir_to_aarch64(
   inst : @MoonMIR.Instruction,
 ) -> Array[AArch64Asm] raise MIRToAArch64Error {
-  guard inst is { opcode: ICmp(Lt, _), .. } else {
-    println(
-      "Compiler ICE: cmp_lt_mir_to_aarch64 called with non-lt instruction: \{inst}",
-    )
-    panic()
+  let bits = match inst.opcode {
+    ICmp(Lt, b) => b
+    _ => {
+      println(
+        "Compiler ICE: cmp_lt_mir_to_aarch64 called with non-lt instruction: \{inst}",
+      )
+      panic()
+    }
   }
   match inst {
     { defs: [IRegister(d)], uses: [IRegister(r1), IRegister(r2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
       let src2 = Reg::from_mir_reg(r2)
-      [Cmp64(src1, src2), Cset(dst, "lt")]
+      if bits == 32 {
+        [Cmp32(src1.to_wreg(), src2.to_wreg()), Cset(dst, "lt")]
+      } else {
+        [Cmp64(src1, src2), Cset(dst, "lt")]
+      }
     }
     { defs: [IRegister(d)], uses: [IRegister(r1), Imm(i2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
-      [Cmp64Imm(src1, i2.to_int()), Cset(dst, "lt")]
+      if bits == 32 {
+        [Cmp32Imm(src1.to_wreg(), i2.to_int()), Cset(dst, "lt")]
+      } else {
+        [Cmp64Imm(src1, i2.to_int()), Cset(dst, "lt")]
+      }
     }
     _ =>
       raise MIRToAArch64Error("Error: Unsupported MoonMIR instruction: \{inst}")
@@ -1328,23 +1362,34 @@ fn cmp_lt_mir_to_aarch64(
 fn cmp_gt_mir_to_aarch64(
   inst : @MoonMIR.Instruction,
 ) -> Array[AArch64Asm] raise MIRToAArch64Error {
-  guard inst is { opcode: ICmp(Gt, _), .. } else {
-    println(
-      "Compiler ICE: cmp_gt_mir_to_aarch64 called with non-gt instruction: \{inst}",
-    )
-    panic()
+  let bits = match inst.opcode {
+    ICmp(Gt, b) => b
+    _ => {
+      println(
+        "Compiler ICE: cmp_gt_mir_to_aarch64 called with non-gt instruction: \{inst}",
+      )
+      panic()
+    }
   }
   match inst {
     { defs: [IRegister(d)], uses: [IRegister(r1), IRegister(r2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
       let src2 = Reg::from_mir_reg(r2)
-      [Cmp64(src1, src2), Cset(dst, "gt")]
+      if bits == 32 {
+        [Cmp32(src1.to_wreg(), src2.to_wreg()), Cset(dst, "gt")]
+      } else {
+        [Cmp64(src1, src2), Cset(dst, "gt")]
+      }
     }
     { defs: [IRegister(d)], uses: [IRegister(r1), Imm(i2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
-      [Cmp64Imm(src1, i2.to_int()), Cset(dst, "gt")]
+      if bits == 32 {
+        [Cmp32Imm(src1.to_wreg(), i2.to_int()), Cset(dst, "gt")]
+      } else {
+        [Cmp64Imm(src1, i2.to_int()), Cset(dst, "gt")]
+      }
     }
     _ =>
       raise MIRToAArch64Error("Error: Unsupported MoonMIR instruction: \{inst}")
@@ -1393,23 +1438,34 @@ fn cmp_le_mir_to_aarch64(
 fn cmp_ge_mir_to_aarch64(
   inst : @MoonMIR.Instruction,
 ) -> Array[AArch64Asm] raise MIRToAArch64Error {
-  guard inst is { opcode: ICmp(Ge, _), .. } else {
-    println(
-      "Compiler ICE: cmp_ge_mir_to_aarch64 called with non-ge instruction: \{inst}",
-    )
-    panic()
+  let bits = match inst.opcode {
+    ICmp(Ge, b) => b
+    _ => {
+      println(
+        "Compiler ICE: cmp_ge_mir_to_aarch64 called with non-ge instruction: \{inst}",
+      )
+      panic()
+    }
   }
   match inst {
     { defs: [IRegister(d)], uses: [IRegister(r1), IRegister(r2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
       let src2 = Reg::from_mir_reg(r2)
-      [Cmp64(src1, src2), Cset(dst, "ge")]
+      if bits == 32 {
+        [Cmp32(src1.to_wreg(), src2.to_wreg()), Cset(dst, "ge")]
+      } else {
+        [Cmp64(src1, src2), Cset(dst, "ge")]
+      }
     }
     { defs: [IRegister(d)], uses: [IRegister(r1), Imm(i2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
-      [Cmp64Imm(src1, i2.to_int()), Cset(dst, "ge")]
+      if bits == 32 {
+        [Cmp32Imm(src1.to_wreg(), i2.to_int()), Cset(dst, "ge")]
+      } else {
+        [Cmp64Imm(src1, i2.to_int()), Cset(dst, "ge")]
+      }
     }
     _ =>
       raise MIRToAArch64Error("Error: Unsupported MoonMIR instruction: \{inst}")
@@ -1420,23 +1476,34 @@ fn cmp_ge_mir_to_aarch64(
 fn cmp_ltu_mir_to_aarch64(
   inst : @MoonMIR.Instruction,
 ) -> Array[AArch64Asm] raise MIRToAArch64Error {
-  guard inst is { opcode: ICmp(Ltu, _), .. } else {
-    println(
-      "Compiler ICE: cmp_ltu_mir_to_aarch64 called with non-ltu instruction: \{inst}",
-    )
-    panic()
+  let bits = match inst.opcode {
+    ICmp(Ltu, b) => b
+    _ => {
+      println(
+        "Compiler ICE: cmp_ltu_mir_to_aarch64 called with non-ltu instruction: \{inst}",
+      )
+      panic()
+    }
   }
   match inst {
     { defs: [IRegister(d)], uses: [IRegister(r1), IRegister(r2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
       let src2 = Reg::from_mir_reg(r2)
-      [Cmp64(src1, src2), Cset(dst, "lo")]
+      if bits == 32 {
+        [Cmp32(src1.to_wreg(), src2.to_wreg()), Cset(dst, "lo")]
+      } else {
+        [Cmp64(src1, src2), Cset(dst, "lo")]
+      }
     }
     { defs: [IRegister(d)], uses: [IRegister(r1), Imm(i2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
-      [Cmp64Imm(src1, i2.to_int()), Cset(dst, "lo")]
+      if bits == 32 {
+        [Cmp32Imm(src1.to_wreg(), i2.to_int()), Cset(dst, "lo")]
+      } else {
+        [Cmp64Imm(src1, i2.to_int()), Cset(dst, "lo")]
+      }
     }
     _ =>
       raise MIRToAArch64Error("Error: Unsupported MoonMIR instruction: \{inst}")
@@ -1447,23 +1514,34 @@ fn cmp_ltu_mir_to_aarch64(
 fn cmp_gtu_mir_to_aarch64(
   inst : @MoonMIR.Instruction,
 ) -> Array[AArch64Asm] raise MIRToAArch64Error {
-  guard inst is { opcode: ICmp(Gtu, _), .. } else {
-    println(
-      "Compiler ICE: cmp_gtu_mir_to_aarch64 called with non-gtu instruction: \{inst}",
-    )
-    panic()
+  let bits = match inst.opcode {
+    ICmp(Gtu, b) => b
+    _ => {
+      println(
+        "Compiler ICE: cmp_gtu_mir_to_aarch64 called with non-gtu instruction: \{inst}",
+      )
+      panic()
+    }
   }
   match inst {
     { defs: [IRegister(d)], uses: [IRegister(r1), IRegister(r2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
       let src2 = Reg::from_mir_reg(r2)
-      [Cmp64(src1, src2), Cset(dst, "hi")]
+      if bits == 32 {
+        [Cmp32(src1.to_wreg(), src2.to_wreg()), Cset(dst, "hi")]
+      } else {
+        [Cmp64(src1, src2), Cset(dst, "hi")]
+      }
     }
     { defs: [IRegister(d)], uses: [IRegister(r1), Imm(i2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
-      [Cmp64Imm(src1, i2.to_int()), Cset(dst, "hi")]
+      if bits == 32 {
+        [Cmp32Imm(src1.to_wreg(), i2.to_int()), Cset(dst, "hi")]
+      } else {
+        [Cmp64Imm(src1, i2.to_int()), Cset(dst, "hi")]
+      }
     }
     _ =>
       raise MIRToAArch64Error("Error: Unsupported MoonMIR instruction: \{inst}")
@@ -1474,23 +1552,34 @@ fn cmp_gtu_mir_to_aarch64(
 fn cmp_leu_mir_to_aarch64(
   inst : @MoonMIR.Instruction,
 ) -> Array[AArch64Asm] raise MIRToAArch64Error {
-  guard inst is { opcode: ICmp(Leu, _), .. } else {
-    println(
-      "Compiler ICE: cmp_leu_mir_to_aarch64 called with non-leu instruction: \{inst}",
-    )
-    panic()
+  let bits = match inst.opcode {
+    ICmp(Leu, b) => b
+    _ => {
+      println(
+        "Compiler ICE: cmp_leu_mir_to_aarch64 called with non-leu instruction: \{inst}",
+      )
+      panic()
+    }
   }
   match inst {
     { defs: [IRegister(d)], uses: [IRegister(r1), IRegister(r2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
       let src2 = Reg::from_mir_reg(r2)
-      [Cmp64(src1, src2), Cset(dst, "ls")]
+      if bits == 32 {
+        [Cmp32(src1.to_wreg(), src2.to_wreg()), Cset(dst, "ls")]
+      } else {
+        [Cmp64(src1, src2), Cset(dst, "ls")]
+      }
     }
     { defs: [IRegister(d)], uses: [IRegister(r1), Imm(i2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
-      [Cmp64Imm(src1, i2.to_int()), Cset(dst, "ls")]
+      if bits == 32 {
+        [Cmp32Imm(src1.to_wreg(), i2.to_int()), Cset(dst, "ls")]
+      } else {
+        [Cmp64Imm(src1, i2.to_int()), Cset(dst, "ls")]
+      }
     }
     _ =>
       raise MIRToAArch64Error("Error: Unsupported MoonMIR instruction: \{inst}")
@@ -1501,23 +1590,34 @@ fn cmp_leu_mir_to_aarch64(
 fn cmp_geu_mir_to_aarch64(
   inst : @MoonMIR.Instruction,
 ) -> Array[AArch64Asm] raise MIRToAArch64Error {
-  guard inst is { opcode: ICmp(Geu, _), .. } else {
-    println(
-      "Compiler ICE: cmp_geu_mir_to_aarch64 called with non-geu instruction: \{inst}",
-    )
-    panic()
+  let bits = match inst.opcode {
+    ICmp(Geu, b) => b
+    _ => {
+      println(
+        "Compiler ICE: cmp_geu_mir_to_aarch64 called with non-geu instruction: \{inst}",
+      )
+      panic()
+    }
   }
   match inst {
     { defs: [IRegister(d)], uses: [IRegister(r1), IRegister(r2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
       let src2 = Reg::from_mir_reg(r2)
-      [Cmp64(src1, src2), Cset(dst, "hs")]
+      if bits == 32 {
+        [Cmp32(src1.to_wreg(), src2.to_wreg()), Cset(dst, "hs")]
+      } else {
+        [Cmp64(src1, src2), Cset(dst, "hs")]
+      }
     }
     { defs: [IRegister(d)], uses: [IRegister(r1), Imm(i2)], .. } => {
       let dst = Reg::from_mir_reg(d)
       let src1 = Reg::from_mir_reg(r1)
-      [Cmp64Imm(src1, i2.to_int()), Cset(dst, "hs")]
+      if bits == 32 {
+        [Cmp32Imm(src1.to_wreg(), i2.to_int()), Cset(dst, "hs")]
+      } else {
+        [Cmp64Imm(src1, i2.to_int()), Cset(dst, "hs")]
+      }
     }
     _ =>
       raise MIRToAArch64Error("Error: Unsupported MoonMIR instruction: \{inst}")
@@ -2841,10 +2941,13 @@ fn loadaddr_mir_to_aarch64(
         false => "_\{label}"
       }
       // Use adrp + add for loading addresses, which works for any address in the address space
-      // adr instruction has a limited range of ±1MB from PC, which may not be sufficient for global variables
+      // adr instruction has a limited range of ±1MB from PC, which may not be sufficient for global variables.
+      // Linux ELF syntax: `adrp rd, label` / `add rd, rd, #:lo12:label`.
+      // (The `@PAGE`/`@PAGEOFF` forms are Mach-O only and the GNU assembler
+      // rejects them for ELF targets.)
       [
-        Adrp(dst, "\{label_with_prefix}@PAGE"),
-        AddLo12(dst, dst, "\{label_with_prefix}@PAGEOFF"),
+        Adrp(dst, label_with_prefix),
+        AddLo12(dst, dst, "#:lo12:\{label_with_prefix}"),
       ]
     }
     _ =>
