@@ -1,0 +1,247 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Kaida-Amethyst/MoonMIR/x86_64"
+
+import {
+  "Kaida-Amethyst/MoonLLVM/IR",
+  "Kaida-Amethyst/MoonMIR",
+}
+
+// Values
+pub fn compile(@IR.Module) -> X86Module raise
+
+pub fn mir_block_to_x86(@MoonMIR.BasicBlock, Int32) -> Array[X86Asm] raise MIRToX86Error
+
+pub fn mir_function_to_x86(@MoonMIR.Function) -> Array[X86Asm] raise MIRToX86Error
+
+pub fn mir_global_to_x86(@MoonMIR.GlobalValue) -> Array[X86Asm]
+
+pub fn mir_inst_to_x86(@MoonMIR.Instruction, is_entry? : Bool, frame_total? : Int64) -> Array[X86Asm] raise MIRToX86Error
+
+pub fn mir_module_to_x86(@MoonMIR.Module) -> Array[X86Asm] raise MIRToX86Error
+
+// Errors
+#derive(Show)
+pub suberror MIRToX86Error {
+  MIRToX86Error(String)
+}
+pub fn MIRToX86Error::output(Self, &Logger) -> Unit
+pub fn MIRToX86Error::to_string(Self) -> String
+
+// Types and methods
+#derive(Compare, Eq, Hash)
+pub(all) enum FReg {
+  Xmm0
+  Xmm1
+  Xmm2
+  Xmm3
+  Xmm4
+  Xmm5
+  Xmm6
+  Xmm7
+  Xmm8
+  Xmm9
+  Xmm10
+  Xmm11
+  Xmm12
+  Xmm13
+  Xmm14
+  Xmm15
+}
+pub fn FReg::compare(Self, Self) -> Int32
+pub fn FReg::equal(Self, Self) -> Bool
+pub fn FReg::hash(Self) -> Int32
+pub fn FReg::hash_combine(Self, Hasher) -> Unit
+pub fn FReg::not_equal(Self, Self) -> Bool
+pub fn FReg::op_ge(Self, Self) -> Bool
+pub fn FReg::op_gt(Self, Self) -> Bool
+pub fn FReg::op_le(Self, Self) -> Bool
+pub fn FReg::op_lt(Self, Self) -> Bool
+pub fn FReg::output(Self, &Logger) -> Unit
+pub fn FReg::to_string(Self) -> String
+pub impl Show for FReg
+
+#derive(Compare, Eq, Hash)
+pub(all) struct Mem {
+  base : Reg
+  offset : Int64
+}
+pub fn Mem::compare(Self, Self) -> Int32
+pub fn Mem::equal(Self, Self) -> Bool
+pub fn Mem::hash(Self) -> Int32
+pub fn Mem::hash_combine(Self, Hasher) -> Unit
+pub fn Mem::not_equal(Self, Self) -> Bool
+pub fn Mem::op_ge(Self, Self) -> Bool
+pub fn Mem::op_gt(Self, Self) -> Bool
+pub fn Mem::op_le(Self, Self) -> Bool
+pub fn Mem::op_lt(Self, Self) -> Bool
+pub fn Mem::output(Self, &Logger) -> Unit
+pub fn Mem::to_string(Self) -> String
+pub impl Show for Mem
+
+#derive(Compare, Eq, Hash)
+pub(all) enum Reg {
+  Rax
+  Rbx
+  Rcx
+  Rdx
+  Rsi
+  Rdi
+  Rbp
+  Rsp
+  R8
+  R9
+  R10
+  R11
+  R12
+  R13
+  R14
+  R15
+}
+pub fn Reg::compare(Self, Self) -> Int32
+pub fn Reg::equal(Self, Self) -> Bool
+pub fn Reg::hash(Self) -> Int32
+pub fn Reg::hash_combine(Self, Hasher) -> Unit
+pub fn Reg::not_equal(Self, Self) -> Bool
+pub fn Reg::op_ge(Self, Self) -> Bool
+pub fn Reg::op_gt(Self, Self) -> Bool
+pub fn Reg::op_le(Self, Self) -> Bool
+pub fn Reg::op_lt(Self, Self) -> Bool
+pub fn Reg::output(Self, &Logger) -> Unit
+pub fn Reg::to_string(Self) -> String
+pub impl Show for Reg
+
+pub(all) enum X86Asm {
+  Global(String)
+  Asciz(String)
+  Byte(Byte)
+  Half(UInt16)
+  Word(UInt32)
+  Quad(UInt64)
+  Zero(UInt32)
+  Section(String)
+  Label(String)
+  Comment(String)
+  Movl(Reg, Reg)
+  Movq(Reg, Reg)
+  MovlImm(Reg, Int64)
+  MovqImm(Reg, Int64)
+  MovlMem(Reg, Mem)
+  MovqMem(Reg, Mem)
+  MovMeml(Mem, Reg)
+  MovMemq(Mem, Reg)
+  MovMemb(Mem, Reg)
+  MovMemw(Mem, Reg)
+  Movsbq(Reg, Mem)
+  Movswq(Reg, Mem)
+  Movslq(Reg, Mem)
+  Lea(Reg, String)
+  Cltq(Reg)
+  Addl(Reg, Reg)
+  Addq(Reg, Reg)
+  Subl(Reg, Reg)
+  Subq(Reg, Reg)
+  Imull(Reg, Reg)
+  Imulq(Reg, Reg)
+  Andl(Reg, Reg)
+  Andq(Reg, Reg)
+  Orl(Reg, Reg)
+  Orq(Reg, Reg)
+  Xorl(Reg, Reg)
+  Xorq(Reg, Reg)
+  AddlImm(Reg, Int64)
+  AddqImm(Reg, Int64)
+  SublImm(Reg, Int64)
+  SubqImm(Reg, Int64)
+  AndlImm(Reg, Int64)
+  AndqImm(Reg, Int64)
+  OrlImm(Reg, Int64)
+  OrqImm(Reg, Int64)
+  XorlImm(Reg, Int64)
+  XorqImm(Reg, Int64)
+  ImullImm(Reg, Int64)
+  ImulqImm(Reg, Int64)
+  Shll(Reg)
+  Shlq(Reg)
+  Shrl(Reg)
+  Shrq(Reg)
+  Sarl(Reg)
+  Sarq(Reg)
+  ShllImm(Reg, Int64)
+  ShlqImm(Reg, Int64)
+  ShrlImm(Reg, Int64)
+  ShrqImm(Reg, Int64)
+  SarlImm(Reg, Int64)
+  SarqImm(Reg, Int64)
+  Cqo
+  Cdq
+  Idivl(Reg)
+  Idivq(Reg)
+  Divl(Reg)
+  Divq(Reg)
+  Cmpsl(Reg, Reg)
+  Cmpq(Reg, Reg)
+  CmpslImm(Reg, Int64)
+  CmpsqImm(Reg, Int64)
+  CmpslMem(Reg, Mem)
+  CmpsqMem(Reg, Mem)
+  Sete(Reg)
+  Setne(Reg)
+  Setg(Reg)
+  Setge(Reg)
+  Setl(Reg)
+  Setle(Reg)
+  Seta(Reg)
+  Setae(Reg)
+  Setb(Reg)
+  Setbe(Reg)
+  Je(String)
+  Jne(String)
+  Jg(String)
+  Jge(String)
+  Jl(String)
+  Jle(String)
+  Ja(String)
+  Jae(String)
+  Jb(String)
+  Jbe(String)
+  Jmp(String)
+  Call(String)
+  CallReg(Reg)
+  Ret
+  Push(Reg)
+  Pop(Reg)
+  Movss(FReg, FReg)
+  Movsd(FReg, FReg)
+  MovssMem(FReg, Mem)
+  MovsdMem(FReg, Mem)
+  MovMemss(Mem, FReg)
+  MovMemsd(Mem, FReg)
+  Addss(FReg, FReg)
+  Addsd(FReg, FReg)
+  Subss(FReg, FReg)
+  Subsd(FReg, FReg)
+  Mulss(FReg, FReg)
+  Mulsd(FReg, FReg)
+  Divss(FReg, FReg)
+  Divsd(FReg, FReg)
+  Negss(FReg)
+  Negsd(FReg)
+  Ucomiss(FReg, FReg)
+  Ucomisd(FReg, FReg)
+  MovqGprFreg(Reg, FReg)
+  MovqFregGpr(FReg, Reg)
+}
+pub fn X86Asm::output(Self, &Logger) -> Unit
+pub fn X86Asm::to_string(Self) -> String
+pub impl Show for X86Asm
+
+pub struct X86Module {
+  insts : Array[X86Asm]
+}
+pub fn X86Module::output(Self, &Logger) -> Unit
+pub fn X86Module::to_string(Self) -> String
+pub impl Show for X86Module
+
+// Type aliases
+
+// Traits

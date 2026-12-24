@@ -75,6 +75,32 @@ pub fn ArchConfig::aarch64() -> ArchConfig {
 }
 
 ///|
+pub fn ArchConfig::x86_64() -> ArchConfig {
+  ArchConfig::{
+    arch_name: "x86_64",
+    // System V AMD64 ABI: 6 integer argument registers, 8 vector
+    // argument registers, 5 callee-saved integer registers
+    // (rbx, r12-r15; rbp is the frame pointer and rsp the stack
+    // pointer, neither allocated), 4 callee-saved vector
+    // registers (xmm12-xmm15). The integer temporary pool is
+    // only rax, r10, r11: rdx, rcx, r8, r9 are already the
+    // argument registers, and the pools must stay disjoint for
+    // graph coloring (the top two temps are reserved as the
+    // keeped temporaries, leaving rax as the only colorable
+    // temp).
+    max_num_reg: 14, // 6 args + 3 temps + 5 saved
+    max_num_freg: 16, // 8 args + 4 temps + 4 saved
+    num_arg_regs: 6, // rdi, rsi, rdx, rcx, r8, r9
+    num_arg_fregs: 8, // xmm0-xmm7
+    num_temp_regs: 3, // rax, r10, r11 (top 2 reserved)
+    num_temp_fregs: 4, // xmm8-xmm11 (top 2 reserved)
+    num_saved_regs: 5, // rbx, r12, r13, r14, r15
+    num_saved_fregs: 4, // xmm12-xmm15
+    support_select: false,
+  }
+}
+
+///|
 pub fn ArchConfig::debug() -> ArchConfig {
   ArchConfig::{
     arch_name: "demo",
